@@ -1,0 +1,140 @@
+#ifndef HOME_H
+#define HOME_H
+#include <stddef.h>
+#define KEYLEN 255
+#define VAL 160
+#ifndef MAXENT
+#define MAXENT 2048
+#endif
+#ifndef MAXRULE
+#define MAXRULE 64
+#endif
+#ifndef MAXSCREEN
+#define MAXSCREEN 16
+#endif
+#ifndef MAXSTRIP
+#define MAXSTRIP 64
+#endif
+#define SCREEN_NAME 48
+#define K_UP 256
+#define K_DOWN 257
+#define K_LEFT 258
+#define K_RIGHT 259
+#define K_PGUP 260
+#define K_PGDN 261
+#define K_F10 262
+#define K_HOME 263
+#define K_END 264
+#define K_BACK 265
+#define K_F1 266
+#define K_F2 267
+#define K_F3 268
+#define K_F4 269
+#define K_F5 270
+#define K_F6 271
+#define K_F7 272
+#define K_F8 273
+#define K_F9 274
+/* PC text attributes, CP437 glyphs. */
+#define BLUE 0x1f
+#define CYAN 0x1b
+#define WHITE 0x1f
+#define DIM 0x17
+#define SEL 0x3f
+#define BAR 0x30
+#define WARN 0x1e
+#define GOOD 0x1a
+#define BAD 0x1c
+#define BORDER 0x13
+#define ACTIVE_BORDER 0x1f
+#define INACTIVE_SEL 0x70
+#define NORMAL 0x17
+#define DIALOG 0x70
+#define CUSTOM 0x1e
+#define CUSTOM_SEL 0x3e
+#define LEVEL_ABSOLUTE 1
+#define LEVEL_RELATIVE 2
+
+typedef struct {
+    unsigned char ch, attr;
+}
+Cell;
+typedef struct {
+    int exclude;
+    char text[VAL];
+}
+Rule;
+typedef struct {
+    char name[SCREEN_NAME];
+    Rule *rules;
+    int nrules;
+}
+CustomScreen;
+typedef struct {
+    char host[256], user[256], pass[256];
+    unsigned port;
+    Rule rules[MAXRULE];
+    int nrules;
+    CustomScreen screens[MAXSCREEN];
+    int nscreens;
+    char *strip[MAXSTRIP];
+    int nstrip;
+}
+Config;
+typedef struct {
+    char key[KEYLEN + 1], name[VAL], state[VAL], now[VAL], target[VAL], modes[VAL];
+    int hidden, seen;
+    unsigned range_flags;
+    double minimum, maximum, increment;
+    char *display_name;
+}
+Entity;
+typedef struct {
+    double value, min, max, step;
+    int kind;
+} Level;
+extern Config cfg;
+extern Entity *ents[MAXENT];
+extern int nent, overflow;
+extern Cell *screen;
+extern int cols, rows;
+void copystr(char *, size_t, const char *);
+int contains(const char *, const char *);
+int config_load(const char *, char *, size_t);
+void config_clear(void);
+int model_screen_match(const Entity *, int);
+void hidden_load(const char *);
+int hidden_save(const char *);
+int hidden_toggle(Entity *);
+void model_clear(void);
+void model_message(const char *, const char *);
+int model_visible(const Entity *);
+const char *model_name(const Entity *);
+int model_control(const Entity *);
+const char *model_action(const Entity *);
+int model_command(const Entity *, int, char *, size_t, char *, size_t);
+int model_level(const Entity *, Level *);
+int model_level_command(const Entity *, double, char *, size_t, char *, size_t);
+/* Platform interface: return -1 error, 0 timeout, >0 bytes/key. */
+int net_open(const char *, unsigned);
+int net_read(unsigned char *, unsigned, int);
+int net_write(const unsigned char *, unsigned);
+unsigned long net_seconds(void);
+void net_close(void);
+const char *platform_config_path(void);
+int term_charset(const char *);
+/* auto, utf8, vt100, ascii */
+int term_open(void);
+int term_size(void);
+void term_close(void);
+int term_key(int);
+void term_draw(void);
+int term_quit(void);
+/* MQTT session. */
+int mqtt_open(void);
+int mqtt_poll(void);
+int mqtt_publish(const char *, const char *);
+void mqtt_close(void);
+extern int mqtt_ready;
+extern const char *mqtt_error;
+#endif

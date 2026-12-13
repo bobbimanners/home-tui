@@ -1,0 +1,688 @@
+#include "home.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+Cell *screen;
+int cols, rows;
+static const char *domains[] = {
+    "All entities", "light", "switch", "lock", "climate", "sensor",
+    "binary_sensor", "select", "number", "weather", "Other"
+};
+#define NDOM ((int)(sizeof(domains) / sizeof(domains[0])))
+static int domain, controls, showhidden, focus, editing, dirty, demo, help;
+static int top, sel, nview, confirm, navtop;
+static Entity *view[MAXENT];
+static char query[VAL], status[320], confirmkey[KEYLEN + 1];
+static const char *hidpath;
+static int quit;
+static Entity *level_entity;
+static double level_draft;
+static int level_changed;
+static unsigned long status_since;
+#define STATUS_SECONDS 5
+static void put(int x, int y, unsigned char ch, unsigned char attr)
+{
+    if (x >= 0 && y >= 0 && x < cols && y < rows) {
+        screen[y * cols + x].ch = ch;
+        screen[y * cols + x].attr = attr;
+    }
+}
+
+static void fill(int x, int y, int w, unsigned char ch, unsigned char a)
+{
+    int i;
+    for (i = 0; i < w; i++)
+        put(x + i, y, ch, a);
+}
+
+static void text(int x, int y, int w, const char *s, unsigned char a)
+{
+    int i;
+    unsigned char c;
+    for (i = 0; i < w && *s; i++) {
+        c = (unsigned char)*s++;
+        /* ASCII display subset, never interpret MQTT payloads as terminal control. */
+        if (c >= 128) {
+            while (((unsigned char)*s & 0xc0) == 0x80)
+                s++;
+            c = '?';
+        }
+        if (c < 32 || c == 127)
+            c = ' ';
+        put(x + i, y, c, a);
+    }
+}
+
+/* A bright white frame and inverse title identify the focused pane.
+ * Single-line CP437 glyphs work in every backend, including DEC graphics. */
+static void box(int x, int y, int w, int h, const char *title, int active)
+{
+    int i;
+    unsigned char border = active ? ACTIVE_BORDER : BORDER;
+    if (w < 2 || h < 2)
+        return;
+    fill(x + 1, y, w - 2, 196, border);
+    fill(x + 1, y + h - 1, w - 2, 196, border);
+    put(x, y, 218, border);
+    put(x + w - 1, y, 191, border);
+    put(x, y + h - 1, 192, border);
+    put(x + w - 1, y + h - 1, 217, border);
+    for (i = y + 1; i < y + h - 1; i++) {
+        put(x, i, 179, border);
+        put(x + w - 1, i, 179, border);
+    }
+    text(x + 2, y, w - 4, title, active ? BAR : CYAN);
+}
+
+/* Navigation order: All, custom screens, then built-in domains. */
+static int nav_count(void)
+{
+    return NDOM + cfg.nscreens;
+}
+
+static const char *nav_name(int index)
+{
+    if (index == 0)
+        return domains[0];
+    if (index <= cfg.nscreens)
+        return cfg.screens[index - 1].name;
+    return domains[index - cfg.nscreens];
+}
+
+static int cat(const Entity *e)
+{
+    int i;
+    size_t n;
+    for (i = 1; i < NDOM - 1; i++) {
+        n = strlen(domains[i]);
+        if (!strncmp(e->key, domains[i], n) && e->key[n] == '/')
+            return i;
+    }
+    return NDOM - 1;
+}
+
+static int nav_match(const Entity *e)
+{
+    if (!domain)
+        return 1;
+    if (domain <= cfg.nscreens)
+        return model_screen_match(e, domain - 1);
+    return cat(e) == domain - cfg.nscreens;
+}
+
+static int cmp(const void * a, const void * b)
+{
+    const Entity *e = *(Entity *const *) a, *f = *(Entity *const *) b;
+    int r = strcmp(model_name(e), model_name(f));
+    return r ? r : strcmp(e->key, f->key);
+}
+
+static int page(void)
+{
+    return rows > 11 ? rows - 11 : 1;
+}
+
+static void rebuild(void)
+{
+    Entity *old = sel < nview ? view[sel] : NULL;
+    int i, pos = -1;
+    nview = 0;
+    for (i = 0; i < nent; i++) {
+        Entity *e = ents[i];
+        if (!model_visible(e) || (!showhidden && e->hidden) || (controls && !model_control(e)) || !nav_match(e))
+            continue;
+        if (!contains(e->key, query) && !contains(e->name, query) &&
+                !contains(model_name(e), query))
+            continue;
+        view[nview++] = e;
+    }
+    qsort(view, (size_t)nview, sizeof(view[0]), cmp);
+    for (i = 0; i < nview; i++)
+        if (view[i] == old)
+            pos = i;
+    if (pos >= 0)
+        sel = pos;
+    if (sel >= nview)
+        sel = nview - 1;
+    if (sel < 0)
+        sel = 0;
+    if (top > sel)
+        top = sel;
+    if (sel >= top + page())
+        top = sel - page() + 1;
+    if (top < 0)
+        top = 0;
+}
+
+static void say(const char *s)
+{
+    copystr(status, sizeof(status), s);
+    status_since = net_seconds();
+}
+
+static void expire_status(void)
+{
+    if (*status && net_seconds() - status_since >= STATUS_SECONDS)
+        status[0] = 0;
+}
+
+/* Deliberate filter changes start at the first matching entity. Background
+ * updates, on the other hand, preserve the selected entity when possible. */
+static void reset_view(void)
+{
+    nview = sel = top = 0;
+}
+
+/* Use coloured cells rather than Unicode blocks: identical on DOS and VT100. */
+static void gauge(int x, int y, int width, const Level *l, double value)
+{
+    int count;
+    double fraction = (value - l->min) / (l->max - l->min);
+    if (fraction < 0) fraction = 0;
+    if (fraction > 1) fraction = 1;
+    count = (int)(fraction * width + 0.5);
+    fill(x, y, width, '.', 0x70);
+    fill(x, y, count, ' ', 0x30);
+}
+
+static void draw_level(void)
+{
+    Level l;
+    int x, y, w;
+    char b[200];
+    double value;
+    if (!level_entity) return;
+    w = cols - 8;
+    if (w > 66) w = 66;
+    x = (cols - w) / 2;
+    y = (rows - 9) / 2;
+    {
+        int i;
+        for (i = 0; i < 9; i++) fill(x, y + i, w, ' ', NORMAL);
+    }
+    box(x, y, w, 9, " LEVEL CONTROL ", 1);
+    text(x + 2, y + 1, w - 4, model_name(level_entity), WHITE);
+    if (!model_level(level_entity, &l)) {
+        text(x + 2, y + 3, w - 4, "Level unavailable. Esc closes.", WARN);
+        return;
+    }
+    value = l.kind == LEVEL_ABSOLUTE ? level_draft : l.value;
+    if (!strcmp(model_action(level_entity), "DIM"))
+        sprintf(b, "Level: %3d%% (%g/255)   Actual: %g", (int)(value * 100 / 255 + .5), value, l.value);
+    else
+        sprintf(b, "%s: %g   Actual: %g", l.kind == LEVEL_ABSOLUTE ? "Target" : "Level", value, l.value);
+    text(x + 2, y + 2, w - 4, b, CUSTOM);
+    gauge(x + 2, y + 3, w - 4, &l, value);
+    if (l.step > 0) sprintf(b, "MIN %g     MAX %g     STEP %g", l.min, l.max, l.step);
+    else sprintf(b, "MIN %g     MAX %g     STEP unknown", l.min, l.max);
+    text(x + 2, y + 4, w - 4, b, CYAN);
+    if (l.kind == LEVEL_ABSOLUTE) {
+        text(x + 2, y + 5, w - 4, !strcmp(model_action(level_entity), "DIM") ?
+             "Left/Right fine  +/- coarse  Home/End min/max" :
+             "Left/Right or +/- 0.5 C  Home/End min/max", CYAN);
+        text(x + 2, y + 6, w - 4, "Enter Apply   Esc Cancel", WHITE);
+        if (level_changed) text(x + 2, y + 7, w - 4, "Preview only - not yet sent", CUSTOM);
+    } else {
+        text(x + 2, y + 5, w - 4, "Left/Right or +/- sends one device step", CYAN);
+        text(x + 2, y + 6, w - 4, "Live telemetry; Enter/Esc closes", WHITE);
+        text(x + 2, y + 7, w - 4, status, CUSTOM);
+    }
+}
+
+static void draw(void)
+{
+    int x, y, i, left, w, sw, nw, aw, tw, dx, first;
+    char b[400];
+    Entity *e;
+    unsigned char a, state_attr;
+    const char *message;
+    Level l;
+    for (y = 0; y < rows; y++)
+        fill(0, y, cols, ' ', NORMAL);
+    if (cols < 60 || rows < 16) {
+        text(0, 0, cols, "HOME: enlarge terminal (60x16 minimum). Q quits.", WARN);
+        return;
+    }
+    fill(0, 0, cols, ' ', BAR);
+    text(1, 0, cols - 2, "H O M E  /  0.5.2     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
+    sprintf(b, "%s:%u  |  %s  |  %d/%d entities%s", cfg.host, cfg.port, demo ? "DEMO" : mqtt_error, nview, nent, overflow ? " [LIMIT]" : "");
+    text(1, 1, cols - 2, b, (demo || mqtt_ready) ? GOOD : WARN);
+    left = cols / 5;
+    if (left < 17)
+        left = 17;
+    if (left > 25)
+        left = 25;
+    x = left;
+    w = cols - x;
+    box(0, 2, left, rows - 8, " SCREENS ", focus);
+    if (domain < navtop)
+        navtop = domain;
+    if (domain >= navtop + rows - 10)
+        navtop = domain - (rows - 11);
+    if (navtop > nav_count() - (rows - 10))
+        navtop = nav_count() - (rows - 10);
+    if (navtop < 0)
+        navtop = 0;
+    first = navtop;
+    for (i = first; i < nav_count() && i - first < rows - 10; i++) {
+        int custom = i > 0 && i <= cfg.nscreens;
+        a = i == domain ? (focus ? (custom ? CUSTOM_SEL : SEL) : INACTIVE_SEL)
+                        : (custom ? CUSTOM : CYAN);
+        fill(1, 3 + i - first, left - 2, ' ', a);
+        if (custom) put(1, 3 + i - first, '>', a);
+        text(2, 3 + i - first, left - 3, nav_name(i), a);
+    }
+    if (first > 0)
+        put(left - 2, 2, '^', ACTIVE_BORDER);
+    if (i < nav_count())
+        put(left - 2, rows - 7, 'v', ACTIVE_BORDER);
+    sprintf(b, " %.47s ", domain ? nav_name(domain) : "ENTITIES");
+    box(x, 2, w, rows - 8, b, !focus);
+    dx = x + 2;
+    aw = 8;
+    tw = cols >= 100 ? 17 : 0;
+    sw = (w - 5 - aw - tw) / 3;
+    if (sw < 12)
+        sw = 12;
+    nw = w - 5 - aw - tw - sw;
+    text(dx, 3, nw, "DEVICE", CYAN);
+    text(dx + nw, 3, sw, "STATE", CYAN);
+    if (tw)
+        text(dx + nw + sw, 3, tw, "NOW / TARGET", CYAN);
+    text(dx + nw + sw + tw, 3, aw, "ACTION", CYAN);
+    for (i = 0; i < page() && top + i < nview; i++) {
+        e = view[top + i];
+        y = 4 + i;
+        a = top + i == sel ? (focus ? INACTIVE_SEL : SEL) : NORMAL;
+        fill(x + 1, y, w - 2, ' ', a);
+        if (e->hidden)
+            put(x + 1, y, '*', a);
+        text(dx, y, nw - 1, model_name(e), a);
+        state_attr = a;
+        if (top + i != sel) {
+            if (!strcmp(e->state, "unavailable"))
+                state_attr = BAD;
+            else if (!strcmp(e->state, "on") || !strcmp(e->state, "locked"))
+                state_attr = GOOD;
+        }
+        text(dx + nw, y, sw - 1, e->state, state_attr);
+        if (tw) {
+            sprintf(b, "%.7s / %.7s", e->now, e->target);
+            text(dx + nw + sw, y, tw - 1, b, a);
+        }
+        text(dx + nw + sw + tw, y, aw, model_action(e), a);
+    }
+    box(0, rows - 6, cols, 4, " SIGNAL / DEVICE DETAIL ", 0);
+    if (nview) {
+        e = view[sel];
+        text(2, rows - 5, cols - 4, e->key, WHITE);
+        sprintf(b, "State: %.75s   Now/level: %.40s   Target: %.40s", e->state, e->now, e->target);
+        if (model_level(e, &l)) {
+            int gw = (cols - 4) / 3;
+            if (gw > 30) gw = 30;
+            if (!strcmp(model_action(e), "DIM"))
+                sprintf(b, "Level %d%% (%g/255)  F7 Adjust", (int)(l.value * 100 / 255 + .5), l.value);
+            else if (!strcmp(model_action(e), "TEMP"))
+                sprintf(b, "Now %.12s / Target %g  F7 Adjust", e->now, l.value);
+            else sprintf(b, "%g [%g..%g]  F7 Adjust", l.value, l.min, l.max);
+            text(2, rows - 4, cols - gw - 5, b, CYAN);
+            gauge(cols - gw - 2, rows - 4, gw, &l, l.value);
+        } else text(2, rows - 4, cols - 4, b, CYAN);
+    }
+    sprintf(b, "%s%s%s  /%s%s", controls ? "CTL " : "ALL ", showhidden ? "HIDDEN " : "", dirty ? "UNSAVED " : "", query, editing ? "_" : "");
+    if (confirm)
+        message = "UNLOCK? Y confirms; any other key cancels";
+    else if (help)
+        message = "Tab panels; +/- adjust; F7 level; L/O lock/unlock; R reconnect";
+    else if (editing || !*status)
+        message = b;
+    else
+        message = status;
+    text(1, rows - 2, cols - 2, message, confirm ? WARN : CYAN);
+    fill(0, rows - 1, cols, ' ', BAR);
+    text(0, rows - 1, cols, " F1 Help F2 Find F3 Ctl F4 Hide F5 Show F6 Save F7 Level F10 Quit", BAR);
+    draw_level();
+}
+
+static void publish_command(Entity *e, const char *t, const char *p)
+{
+    char b[320];
+    if (demo) {
+        sprintf(b, "DEMO (not sent): %.210s = %.70s", t, p);
+        say(b);
+        return;
+    }
+    if (!mqtt_ready) {
+        say("Offline: command not sent. R reconnects.");
+        return;
+    }
+    if (mqtt_publish(t, p) < 0) {
+        say("Publish failed.");
+        return;
+    }
+    /* QoS 0 has no application-level acknowledgement. Never wait here. */
+    sprintf(b, "Sent (unconfirmed): %.180s = %.70s", model_name(e), p);
+    say(b);
+}
+
+static void sendcmd(Entity *e, int k)
+{
+    char t[KEYLEN + 40], p[VAL];
+    if (!model_command(e, k, t, sizeof(t), p, sizeof(p))) {
+        say("Action unavailable for this state/device.");
+        return;
+    }
+    publish_command(e, t, p);
+}
+
+static void level_key(int k)
+{
+    Level l;
+    char t[KEYLEN + 40], p[VAL];
+    double delta, ticks, lower, upper;
+    Entity *e = level_entity;
+    if (k == 27 || k == K_F7 || k == K_F10) {
+        level_entity = NULL;
+        say("Level control closed.");
+        return;
+    }
+    if (!model_level(e, &l)) {
+        if (k == '\r' || k == '\n') level_entity = NULL;
+        return;
+    }
+    if (l.kind == LEVEL_RELATIVE) {
+        if (k == '\r' || k == '\n') level_entity = NULL;
+        else if (k == '+' || k == K_RIGHT || k == K_UP) {
+            if (l.value < l.max) sendcmd(e, '+');
+            else say("Already at maximum.");
+        } else if (k == '-' || k == K_LEFT || k == K_DOWN) {
+            if (l.value > l.min) sendcmd(e, '-');
+            else say("Already at minimum.");
+        }
+        return;
+    }
+    if (k == '\r' || k == '\n') {
+        level_entity = NULL;
+        if (!level_changed) { say("Level unchanged."); return; }
+        if (model_level_command(e, level_draft, t, sizeof(t), p, sizeof(p)))
+            publish_command(e, t, p);
+        else say("Level no longer available or outside range.");
+        return;
+    }
+    delta = !strcmp(model_action(e), "DIM") ? 26 : l.step;
+    /* Work in units of the device step, preserving fractional setpoints. */
+    ticks = level_draft / l.step;
+    lower = (int)ticks * l.step;
+    upper = lower + (ticks != (int)ticks ? l.step : 0);
+    if (k == K_HOME) level_draft = l.min;
+    else if (k == K_END) level_draft = l.max;
+    else if (k == K_RIGHT || k == K_UP) level_draft = lower + l.step;
+    else if (k == K_LEFT || k == K_DOWN) level_draft = upper - l.step;
+    else if (k == '+') level_draft = lower + delta;
+    else if (k == '-') level_draft = upper - delta;
+    else return;
+    if (level_draft < l.min) level_draft = l.min;
+    if (level_draft > l.max) level_draft = l.max;
+    level_changed = 1;
+}
+
+static int save(void)
+{
+    if (demo) {
+        say("Demo: no hidden list written.");
+        dirty = 0;
+        return 1;
+    }
+    if (!hidden_save(hidpath)) {
+        say("Cannot save hidden list; X quits without saving.");
+        return 0;
+    }
+    dirty = 0;
+    say("Hidden list saved.");
+    return 1;
+}
+
+static void key(int k)
+{
+    Entity *e = nview ? view[sel] : NULL;
+    int i;
+    Level l;
+    if (!k)
+        return;
+    status[0] = 0;
+    if (level_entity) {
+        level_key(k);
+        return;
+    }
+    if (confirm) {
+        confirm = 0;
+        if (k == 'y' || k == 'Y') {
+            for (i = 0; i < nent; i++)
+                if (!strcmp(ents[i]->key, confirmkey)) {
+                    sendcmd(ents[i], 'o');
+                    return;
+                }
+        }
+        say("Unlock cancelled.");
+        return;
+    }
+    if (editing) {
+        i = (int)strlen(query);
+        if (k == 27 || k == '\r' || k == '\n') {
+            editing = 0;
+            say("");
+        } else if (k == K_BACK && i)
+            query[i - 1] = 0;
+        else if (k >= 32 && k < 127 && i < VAL - 1) {
+            query[i] = (char)k;
+            query[i + 1] = 0;
+        }
+        reset_view();
+        return;
+    }
+    if (k >= 0 && k < 128)
+        k = tolower(k);
+    if (k == K_F10 || k == 'q') {
+        if (!dirty || save())
+            quit = 1;
+        return;
+    }
+    if (k == 'x') {
+        quit = 1;
+        return;
+    }
+    if (k == K_F1 || k == '?') {
+        help = !help;
+        return;
+    }
+    help = 0;
+    if (k == K_F7 || k == '\r' || k == '\n') {
+        if (focus && k != K_F7) { focus = 0; return; }
+        if (model_level(e, &l)) {
+            level_entity = e;
+            level_draft = l.value;
+            level_changed = 0;
+        } else say("No level control or range telemetry for this device.");
+        return;
+    }
+    if (k == K_F2 || k == '/') {
+        editing = 1;
+        return;
+    }
+    if (k == 27) {
+        query[0] = 0;
+        reset_view();
+        return;
+    }
+    if (k == '\t' || k == K_LEFT || k == K_RIGHT) {
+        focus = k == K_LEFT ? 1 : k == K_RIGHT ? 0 : !focus;
+        return;
+    }
+    if (focus && (k == K_UP || k == K_DOWN || k == 'j' || k == 'k' ||
+                k == K_PGUP || k == K_PGDN || k == K_HOME || k == K_END)) {
+        /* Page and endpoint keys work in the navigation pane too. */
+        if (k == K_HOME) domain = 0;
+        else if (k == K_END) domain = nav_count() - 1;
+        else if (k == K_PGUP) {
+            domain -= rows > 10 ? rows - 10 : 1;
+            if (domain < 0) domain = 0;
+        } else if (k == K_PGDN) {
+            domain += rows > 10 ? rows - 10 : 1;
+            if (domain >= nav_count()) domain = nav_count() - 1;
+        } else {
+            domain = (domain + (k == K_UP || k == 'k' ? nav_count() - 1 : 1)) % nav_count();
+        }
+        reset_view();
+        return;
+    }
+    if (k == K_UP || k == 'k') {
+        if (sel > 0)
+            sel--;
+    } else if (k == K_DOWN || k == 'j') {
+        if (sel + 1 < nview)
+            sel++;
+    } else if (k == K_PGUP || k == 'u') {
+        sel -= page();
+        if (sel < 0)
+            sel = 0;
+    } else if (k == K_PGDN || k == 'd') {
+        sel += page();
+        if (sel >= nview)
+            sel = nview ? nview - 1 : 0;
+    } else if (k == K_HOME)
+        sel = 0;
+    else if (k == K_END)
+        sel = nview ? nview - 1 : 0;
+    else if (k == K_F3 || k == 'f') {
+        controls = !controls;
+        reset_view();
+    } else if (k == K_F4 || k == 'h') {
+        if (e) {
+            if (hidden_toggle(e)) {
+                dirty = 1;
+                say(e->hidden ? "Entity hidden (F5 reveals; F6 saves)." : "Entity unhidden (F6 saves).");
+            } else say("Cannot hide entity: hidden list full or out of memory.");
+        }
+    } else if (k == K_F5 || k == 'a') {
+        showhidden = !showhidden;
+        say(showhidden ? "Showing hidden entities (* marks hidden)." : "Hidden entities excluded.");
+    } else if (k == K_F6 || k == 's')
+        save();
+    else if (k == 'r' && !demo) {
+        mqtt_close();
+        nview = sel = top = 0;
+        model_clear();
+        mqtt_open();
+        say("");
+    } else if (k == 'o') {
+        if (e && cat(e) == 3 && !strcmp(e->state, "locked") && (demo || mqtt_ready)) {
+            copystr(confirmkey, sizeof(confirmkey), e->key);
+            confirm = 1;
+        } else say("Unlock unavailable.");
+    } else if (k == ' ' || k == '+' || k == '-' || k == 'l')
+        sendcmd(e, k);
+}
+
+static void sample(const char *id, const char *label, const char *state)
+{
+    char b[KEYLEN + 40];
+    sprintf(b, "house/%s/friendly_name", id);
+    model_message(b, label);
+    sprintf(b, "house/%s/state", id);
+    model_message(b, state);
+}
+
+static void samples(void)
+{
+    sample("light/kitchen", "Kitchen lights", "on");
+    model_message("house/light/kitchen/brightness", "128");
+    model_message("house/light/kitchen/supported_color_modes", "[\"brightness\"]");
+    sample("lock/front", "Front door", "locked");
+    sample("climate/nest_thermostat", "Nest thermostat", "heat");
+    model_message("house/climate/nest_thermostat/current_temperature", "21.5");
+    model_message("house/climate/nest_thermostat/temperature", "22");
+    sample("sensor/outside", "Outdoor temperature", "-5.2");
+    sample("binary_sensor/furnace", "Furnace running", "on");
+    sample("switch/laundry", "Laundry switch", "off");
+    sample("select/washer_cycle", "Washer cycle", "normal");
+    sample("number/dishwasher_delay", "Dishwasher delay", "0");
+    model_message("house/number/dishwasher_delay/min", "0");
+    model_message("house/number/dishwasher_delay/max", "24");
+    model_message("house/number/dishwasher_delay/step", "1");
+    sample("weather/home", "Weather", "cloudy");
+    sample("sensor/freezer", "Freezer temperature", "-18");
+}
+
+int main(int argc, char **argv)
+{
+    int i, k;
+    const char *conf = NULL;
+    char err[256];
+    hidpath = "HOME.HID";
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--demo"))
+            demo = 1;
+        else if (!strncmp(argv[i], "--charset=", 10)) {
+            if (!term_charset(argv[i] + 10)) {
+                fprintf(stderr, "Invalid charset: %s (use auto, utf8, vt100 or ascii)\n", argv[i] + 10);
+                return 1;
+            }
+        } else if (!strcmp(argv[i], "-c") && i + 1 < argc)
+            conf = argv[++i];
+        else if (!strcmp(argv[i], "-H") && i + 1 < argc)
+            hidpath = argv[++i];
+        else {
+            printf("HOME 0.5.2: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
+            return strcmp(argv[i], "--help") != 0;
+        }
+    }
+    if (!conf && !demo)
+        conf = platform_config_path();
+    if (!conf && !demo) {
+        fprintf(stderr, "HOME is unset or too long; specify -c path\n");
+        return 1;
+    }
+    if (demo) {
+        if (conf && !config_load(conf, err, sizeof(err))) {
+            fprintf(stderr, "%s: %s\n", conf, err);
+            return 1;
+        }
+        copystr(cfg.host, sizeof(cfg.host), "demo.local");
+        cfg.port = 1883;
+        samples();
+    } else {
+        if (!config_load(conf, err, sizeof(err))) {
+            fprintf(stderr, "%s: %s\n", conf, err);
+            return 1;
+        }
+        hidden_load(hidpath);
+    }
+    if (!term_open()) {
+        fprintf(stderr, "Interactive terminal required\n");
+        return 1;
+    }
+    if (!demo)
+        mqtt_open();
+    while (!quit && !term_quit()) {
+        if (term_size() < 0) {
+            say("Out of screen memory");
+            break;
+        }
+        if (!demo)
+            mqtt_poll();
+        expire_status();
+        rebuild();
+        draw();
+        term_draw();
+        k = term_key(80);
+        key(k);
+    }
+    if (!demo)
+        mqtt_close();
+    term_close();
+    model_clear();
+    config_clear();
+    free(screen);
+    return 0;
+}

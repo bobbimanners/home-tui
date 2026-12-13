@@ -1,0 +1,274 @@
+# HOME 0.5.2 — Domestic Telemetry System
+
+A cassette-futurist MQTT home automation console for Linux, designed for a
+future MS-DOS port. Inspired by Zapple-II HOME.COM 0.5. No Home Assistant API,
+GUI toolkit, ncurses, MQTT library, Python runtime, or background process is
+required. The executable uses a small MQTT 3.1.1 client and POSIX TCP/terminal
+backends. Python 3 is used only for the integration test.
+
+## Build and run
+
+    make
+    ./home --demo
+    cp home.cfg.example ~/.home.cfg
+    chmod 600 ~/.home.cfg
+    # Edit ~/.home.cfg for your broker.
+    ./home
+
+A C compiler and make are sufficient on Linux. `make test` additionally needs
+Python 3. Use an ANSI-compatible terminal (Linux console, xterm or SSH).
+
+### Terminal character sets
+
+    ./home --charset=auto    # default: inspect LC_ALL, LC_CTYPE, LANG
+    ./home --charset=vt100   # DEC Special Graphics; old xterm/Linux console
+    ./home --charset=utf8    # Unicode box drawing (utf-8 also accepted)
+    ./home --charset=ascii   # +, - and | box drawing
+
+Auto chooses UTF-8 when the effective locale environment names UTF-8/UTF8,
+otherwise VT100. A terminal's actual encoding can differ from its locale;
+use an explicit override in that case. ASCII changes the border glyphs, not
+other ANSI terminal controls. VT100 uses 7-bit output, groups graphics runs,
+restores ASCII at frame boundaries and uses traditional bold SGR colours.
+No additional libraries are required. On Slackware 8.1, try `./home --charset=vt100`.
+
+The clock falls back to ANSI C `time()` when `CLOCK_MONOTONIC` is missing
+or the monotonic clock call fails. Changing the system clock can affect
+MQTT timeouts in this fallback mode. If an older libc provides the clock
+but requires librt, build with `make LDLIBS=-lrt`, or use
+`make CPPFLAGS=-DHOME_NO_MONOTONIC` to force the fallback (clean first).
+
+### Configuration
+
+Linux now defaults to `$HOME/.home.cfg`, irrespective of the current working
+directory. To migrate an existing configuration (if the destination does not
+already exist): `cp home.cfg ~/.home.cfg && chmod 600 ~/.home.cfg`.
+`./home -c /path/to/home.cfg` overrides the default. If HOME is unset, use `-c`.
+The hidden-list filename remains `HOME.HID` in the working directory, preserving
+v0.3.1 behavior; use `-H /path/to/HOME.HID` for a shared preference file.
+Demo mode is offline, never publishes commands or writes the hidden list;
+`./home --demo -c home.cfg.example` previews custom screens using sample entities.
+
+The first four lines retain the Zapple-II configuration format: broker hostname
+or IP, decimal port, username, password. Leave the last two lines blank for
+anonymous access. Optional global `include substring` and `exclude substring`
+lines follow. Global includes OR-match the domain/entity key; exclusions override
+includes and also match friendly names. Global rules apply to every view.
+Lines beginning with # after the credentials are comments.
+
+### Display-name cleanup
+
+Add one `strip` line per unwanted word or phrase after the four broker lines
+and before the first named screen, for example:
+
+```text
+strip DA_WM_TP1_21_COMMON
+strip common
+```
+
+Matching is case-insensitive and uses whole words or phrases, treating spaces,
+underscores and hyphens as equivalent separators. Repeated occurrences are
+removed, with redundant adjacent separators removed too. Rules are applied in
+configuration order. Up to 64 strip rules are supported by default. For example,
+`Laundry Room Samsung Washer DA WM TP1 21 Common Power` displays as
+`Laundry Room Samsung Washer Power`. The same rules apply to fallback labels
+when a friendly name is missing. Empty results retain the original label.
+
+To remove a complete parenthesized phrase (including its brackets), use
+`strip (Diagnostic)` or `strip (DA_WM_TP1_21_COMMON)`. To remove every
+balanced parenthesized group, including nested groups, use `strip (*)`.
+For example, `Washer (Laundry Room) Power` becomes `Washer Power`.
+The wildcard is specific to parentheses; no general regex syntax is used.
+Put parenthetical rules before any ordinary rules that would alter their
+contents. Parenthetical rules are optional; existing rules are unchanged.
+
+Only the displayed label and its sort order change. Original entity IDs, MQTT
+commands, hidden-list keys and include/exclude filters are untouched. Find
+matches both original and cleaned names. Restart HOME to reload the rules.
+
+### Custom screens
+
+Append named sections after the global rules, for example:
+
+```text
+[Security]
+include lock/
+include ring
+include camera/
+exclude battery
+
+[Lighting]
+include light/
+
+[Laundry]
+include samsung_washer
+include samsung_dryer
+include laundry
+exclude diagnostic
+```
+
+Each `[name]` begins a new screen. Local includes OR-match the key or friendly
+name (case-insensitive literal substrings); any matching local exclusion wins.
+A screen with only exclusions starts with all globally admitted entities, and
+an empty screen has no additional filtering. Entities can belong to multiple
+screens. Screen rules never alter subscriptions or discovery, and are combined
+with global filters, hidden state, controls-only mode and search. Global rules
+must precede the first named section. Up to 16 custom screens, each with up to
+64 rules, are supported by default; names may contain up to 47 bytes. Invalid
+configuration reports a line number. Restart HOME to reload configuration.
+
+Custom screens appear after All entities and before the built-in domains, in
+configuration order. Custom screens have yellow labels and a `>` marker; built-in
+domains remain cyan. Tab or Left focuses the screens pane, Up/Down selects a
+screen immediately, and Right or Tab returns to the entity pane. Page Up/Down
+and Home/End navigate either focused pane. A bright white border and inverse
+cyan title identify the focused pane; its selected row is cyan while the other
+pane's selected row is grey. The sidebar scrolls automatically, with arrows
+when more screens are off-screen. Both panes remain available at 60 columns.
+
+The Linux HOME.HID file contains one key per line, **not** CP/M 128-byte records.
+Filters and hidden entities are presentation preferences, not access controls.
+
+## UI
+
+v0.3.1 clears the application screen on exit before restoring the alternate
+screen, leaving a clean prompt on consoles without alternate-screen support.
+
+v0.3 fixes Linux console F1–F5 (`ESC [[ A` through `ESC [[ E`),
+while preserving xterm and conventional VT-style function keys. Command
+feedback is transient (five seconds or the next key), and explicitly says
+"unconfirmed". No state response is required to use another control.
+State changes are still driven only by incoming MQTT messages. Hidden-list
+changes report success or failure; revealed hidden entities retain their `*`
+marker. Changing a domain or filter starts at the first matching entity.
+
+The same logical character/attribute screen can be rendered on Linux or DOS.
+The layout uses the backend-reported dimensions, not fixed 80-column constants.
+The Linux backend follows terminal resizing; 80x24, 80x25, 80x43/50 and 132-column
+modes use the same layout. At >=100 columns an extra Now/Target column appears;
+the scrolling sidebar stays visible even at the 60x16 minimum.
+Linux caps the framebuffer at 240x120 for 16-bit-friendly allocation. PC-style
+blue panels, cyan highlights and CP437 line art (mapped to UTF-8, VT100 or ASCII on Linux).
+Non-ASCII entity text is currently replaced with `?` rather than pretending to
+support a complete Unicode-to-DOS conversion.
+
+| Key | Action |
+|---|---|
+| Tab / left / right | Switch focus between screens and entity list |
+| Up/down or K/J | Navigate focused panel |
+| PgUp/PgDn or U/D | Page through focused pane |
+| Home/End | First/last item in focused pane |
+| F1 / ? | Toggle help line |
+| F2 / / | Live name/key search; Enter ends editing; Esc outside search clears |
+| F3 / F | Controls-only toggle |
+| F4 / H | Hide/unhide selected entity |
+| F5 / A | Show/hide hidden entities |
+| F6 / S | Save hidden list |
+| Space | Toggle light or switch |
+| F7 / Enter | Open level control for supported entity |
+| + / - | Adjust dimmable light, Nest setpoint, select or number |
+| L / O | Lock / unlock (unlock asks Y confirmation) |
+| R | Reconnect and rediscover (clears old states) |
+| F10 / Q | Quit, saving hidden changes |
+| X | Quit without saving |
+
+### Level control
+
+The detail panel displays a live bar for dimmable lights, the supported Nest
+thermostat and number entities with valid range telemetry. F7 or Enter opens a
+larger character-cell control. For absolute controls, Left/Right (or Down/Up)
+adjust one brightness unit or 0.5 C; +/- adjusts by 26 brightness units or 0.5 C, and Home/End
+select minimum/maximum. Enter sends the preview; Esc cancels without publishing.
+The gauge distinguishes the preview from the last reported device value. A
+brightness of zero publishes `off` to `/set`; 1–255 publishes `/brightness`.
+The device's actual physical minimum illumination may differ. The thermostat
+uses half-degree steps within the 15–26 C client range, narrowed if valid
+`min_temp` and `max_temp` attributes are received (rounded inward to the half-degree grid).
+The bridge must accept decimal temperature payloads, e.g. `22.5`.
+Existing immediate +/- shortcuts also use half-degree steps.
+
+Number entities need both `min` and `max` attributes and a numeric state in that
+range. Optional `step` is displayed if valid. Their dialog is a live gauge:
+Left/Right or +/- sends one relative decrease/increase command immediately;
+Enter or Esc closes it (already published commands cannot be undone). It does
+not invent an absolute-value command or a default range. Missing bounds mean
+no gauge, but existing relative shortcuts remain available. State is never
+optimistically updated. Optional attribute topics must actually be exported by
+the HA statestream configuration; simply subscribing does not create them.
+
+## Protocol
+
+Works with the existing Zapple-II Home Assistant statestream / MQTT bridge:
+
+* `house/+/+/state`, `house/+/+/friendly_name`
+* `house/climate/+/current_temperature`, `house/climate/+/temperature`
+* `house/weather/+/temperature`
+* `house/light/+/brightness`, `house/light/+/supported_color_modes`
+* Optional: `house/number/+/min`, `house/number/+/max`, `house/number/+/step`
+* Optional: `house/climate/+/min_temp`, `house/climate/+/max_temp`
+
+Rejection of optional subscriptions does not prevent connecting to the broker.
+
+Entity names and attributes may arrive before state. Only entities with a state
+are displayed. Friendly names support plain strings and basic quoted JSON
+strings. State updates remain authoritative; commands do not optimistically
+modify state. Discovery assumes retained state messages or subsequent updates.
+
+Commands are non-retained QoS 0 publishes:
+
+| Domain | Topic suffix under `control/<domain>/<entity>` | Payload |
+|---|---|---|
+| light/switch | `/set` | `on` or `off` |
+| dimmable light | `/brightness` | integer 1–255, step 26 (off + sends 26) |
+| lock | `/set` | `lock` or `unlock` |
+| climate/nest_thermostat only | `/temperature` | setpoint, 15–26 C, step 0.5 |
+| select | `/set` | `next` or `previous` |
+| number | `/set` | `increase` or `decrease` |
+
+The existing HA bridge decides which commands are authorized. In particular,
+number control will do nothing if its server-side allowlist is empty. The
+client cannot infer that allowlist and displays potential rather than granted
+controls. Unknown/unavailable states prevent commands. Unlocking requires
+confirmation and rechecks the target entity. QoS 0 publish success does not
+prove a device executed the command.
+
+MQTT 3.1.1, clean session, broker-assigned client ID, QoS 0, 30-second keepalive,
+plain TCP only. Manual reconnect with R; no TLS, offline command queue or
+automatic retry. Use a trusted private LAN and broker ACLs; credentials travel
+in cleartext. Do not expose this broker to the Internet. In production consider
+TLS on a gateway or a future TLS backend. No live Home Assistant instance was
+used during development.
+
+## Source organization / DOS port
+
+| File | Responsibility |
+|---|---|
+| `home.h` | Shared types, screen cells, normalized keys and backend contracts |
+| `model.c` | Entity discovery/filtering, config, persistence, command construction |
+| `mqtt.c` | Portable packet codec, incremental receive parser, keepalive/session |
+| `ui.c` | Shared adaptive character-cell UI, keyboard actions and main loop |
+| `netunix.c` | POSIX sockets, DNS, nonblocking reads, clock with ANSI C fallback |
+| `termunix.c` | POSIX termios, Unix config path, terminal size, ANSI output, selectable box drawing |
+
+Shared sources compile with strict C89. The two Unix backends are the intended
+replacement points for a DOS packet-driver/Watt-32 or mTCP backend and a BIOS
+or direct video-memory backend. The DOS backend should implement `platform_config_path()` using its own file naming convention. Custom screen rules are dynamically allocated per screen; the shared configuration parser and matching logic are ANSI C. The DOS terminal-size implementation should
+read the active text mode, allocate the shared screen, and report rows/cols.
+The UI's PC attribute bytes and CP437 line glyphs can be written directly to
+video RAM. A DOS port must also handle DOS file replacement semantics for the
+hidden list and tune the memory limit (`-DMAXENT=256` for example). Linux defaults
+to 2048 individually allocated entities, which is not an appropriate default
+for conventional-memory DOS. Keys can be up to 255 bytes; values up to 159
+bytes. Oversize MQTT packets (>4096 bytes) are drained, not stored. This is a
+purpose-built home console, not a general MQTT client or hardened broker test
+suite. No DOS build has been attempted yet.
+
+## Testing
+
+`make test` runs command/model checks and a loopback fake MQTT broker test.
+Tests also cover level bounds, absolute command generation, cancel/apply against a fake broker, named screens, global exclusions, friendly-name matching, default config path, malformed configs, active-pane colours and narrow-screen navigation.
+Pseudo-terminal tests verify the three charset modes, locale selection, and
+ASCII restoration, and exercise 80x24, 80x50, 132x43, 60x16 and resizing to 132x44.
+The broker test verifies CONNECT, SUBSCRIBE, fragmented retained discovery,
+non-retained PUBLISH and DISCONNECT. This is not a real-broker or HA end-to-end
+test. Use `--demo` for a visual smoke test before connecting to your broker.

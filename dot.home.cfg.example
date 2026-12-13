@@ -1,0 +1,35 @@
+host
+1884
+username
+password
+# First four lines: hostname, port, username, password.
+# Global rules go before the first [screen].
+# include light/
+# exclude diagnostic
+# Remove verbose vendor words from display labels (not MQTT IDs).
+# strip (Diagnostic)
+# strip (*)
+strip DA_WM_TP1_21_COMMON
+
+[Security]
+include lock/
+include ring
+include camera/
+include doorbell
+exclude battery
+
+[Lighting]
+include light/
+
+[Laundry]
+include samsung_washer
+include samsung_dryer
+include laundry
+exclude firmware
+exclude diagnostic
+
+[Climate]
+include climate/
+include temperature
+include furnace
+include weather/
