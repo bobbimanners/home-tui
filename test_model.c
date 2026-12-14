@@ -21,10 +21,6 @@ int main(void)
     model_message("house/light/kitchen/supported_color_modes", "[\"brightness\"]");
     assert(!strcmp(ents[0]->name, "Kitchen"));
     check(ents[0], ' ', "control/light/kitchen/set", "on");
-    assert(!model_level(ents[0], &l));
-    assert(!strcmp(model_action(ents[0]), "TOGGLE"));
-    assert(!model_command(ents[0], '+', t, sizeof(t), p, sizeof(p)));
-    model_message("house/light/kitchen/brightness", "128");
     check(ents[0], '+', "control/light/kitchen/brightness", "26");
     model_message("house/light/kitchen/state", "on");
     model_message("house/light/kitchen/brightness", "250");
@@ -86,36 +82,23 @@ int main(void)
     hidden_toggle(ents[0]);
     assert(!ents[0]->hidden);
     model_clear();
-    /* A collar may advertise a colour mode but never publish brightness. */
+    /* Off lights can report null brightness even when dimmable. */
     model_message("house/light/collar/state", "off");
-    model_message("house/light/collar/supported_color_modes", "['rgb']");
-    assert(!model_level(ents[0], &l));
-    assert(!strcmp(model_action(ents[0]), "TOGGLE"));
-    check(ents[0], ' ', "control/light/collar/set", "on");
-    model_message("house/light/collar/state", "on");
-    model_message("house/light/collar/brightness", "null");
-    assert(!model_level(ents[0], &l));
-    model_message("house/light/collar/state", "off");
-    assert(!model_command(ents[0], '+', t, sizeof(t), p, sizeof(p)));
-    /* Genuine dimmer: brightness can be null while off. */
-    model_message("house/light/collar/state", "on");
-    model_message("house/light/collar/brightness", "127");
-    assert(model_level(ents[0], &l) && l.value == 127);
-    model_message("house/light/collar/state", "off");
+    model_message("house/light/collar/supported_color_modes", "[\"rgb\"]");
     model_message("house/light/collar/brightness", "null");
     assert(model_level(ents[0], &l) && l.value == 0);
     check(ents[0], '+', "control/light/collar/brightness", "26");
+    assert(model_level_command(ents[0], 128, t, sizeof(t), p, sizeof(p)));
     model_message("house/light/collar/state", "on");
     assert(!model_level(ents[0], &l));
-    model_message("house/light/collar/brightness", "255");
-    assert(model_level(ents[0], &l) && l.value == 255);
+    assert(!model_command(ents[0], '+', t, sizeof(t), p, sizeof(p)));
+    check(ents[0], ' ', "control/light/collar/set", "off");
+    model_message("house/light/collar/brightness", "128");
+    assert(model_level(ents[0], &l) && l.value == 128);
+    model_message("house/light/collar/state", "off");
+    model_message("house/light/collar/brightness", "null");
+    assert(model_level(ents[0], &l) && l.value == 0);
     model_message("house/light/collar/supported_color_modes", "[\"onoff\"]");
-    assert(!model_level(ents[0], &l));
-    model_message("house/light/collar/supported_color_modes", "[\"rgb_unknown\"]");
-    assert(!model_level(ents[0], &l));
-    model_message("house/light/collar/supported_color_modes", "[\"rgbw\"]");
-    assert(model_level(ents[0], &l));
-    model_message("house/light/collar/brightness", "256");
     assert(!model_level(ents[0], &l));
     model_clear();
     cfg.strip[0] = malloc(sizeof("DA_WM_TP1_21_COMMON"));

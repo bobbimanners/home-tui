@@ -330,7 +330,7 @@ static void draw(void)
     }
     if (domain == NAV_ALERTS) alert_mark_seen();
     fill(0, 0, cols, ' ', BAR);
-    text(1, 0, cols - 2, "H O M E  /  0.7.5     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
+    text(1, 0, cols - 2, "H O M E  /  0.7.6     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
     if (domain == NAV_ALERTS)
         sprintf(b, "%s:%u  |  %s  |  %d entities%s", cfg.host, cfg.port,
                 demo ? "DEMO" : mqtt_error, nent, overflow ? " [LIMIT]" : "");
@@ -825,9 +825,9 @@ int main(int argc, char **argv)
             hidpath = argv[++i];
         else {
 #ifdef HOME_DOS
-            printf("HOME 0.7.5: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
+            printf("HOME 0.7.6: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
 #else
-            printf("HOME 0.7.5: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
+            printf("HOME 0.7.6: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
 #endif
             return strcmp(argv[i], "--help") != 0;
         }

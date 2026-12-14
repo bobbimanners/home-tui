@@ -1,4 +1,4 @@
-# HOME 0.7.5 — Domestic Telemetry System
+# HOME 0.7.6 — Domestic Telemetry System
 
 A cassette-futurist MQTT home automation console for Linux, designed for a
 future MS-DOS port. Inspired by Zapple-II HOME.COM 0.5. No Home Assistant API,
@@ -277,11 +277,12 @@ Works with the existing Zapple-II Home Assistant statestream / MQTT bridge:
 
 Rejection of optional subscriptions does not prevent connecting to the broker.
 
-A light needs a supported dimming colour mode and observed numeric brightness
-(0–255) before HOME offers a slider. An off light with previous valid brightness
-can still be adjusted even if its brightness becomes null. An on light with no
-valid brightness is treated as toggle-only until valid telemetry arrives. A
-real dimmer initially off with no retained brightness must first be turned on.
+Dimmer capability is inferred from advertised supported colour modes, as in
+v0.7.3. An off light can be adjusted even if brightness is null or has never
+been received. An on light without numeric brightness has no gauge or level
+adjustment until numeric telemetry arrives. Some RGB devices advertise colour
+capability without actually supporting brightness (e.g. collar lights); these
+may still offer an off-state slider. No device-specific exception is applied.
 
 Entity names and attributes may arrive before state. Only entities with a state
 are displayed. Friendly names support plain strings and basic quoted JSON
