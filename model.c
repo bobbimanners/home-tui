@@ -83,6 +83,7 @@ void config_clear(void)
     for (i = 0; i < cfg.nstrip; i++)
         free(cfg.strip[i]);
     memset(&cfg, 0, sizeof(cfg));
+    alert_config_clear();
 }
 
 int config_load(const char *path, char *err, size_t cap)
@@ -139,6 +140,11 @@ int config_load(const char *path, char *err, size_t cap)
             *--tail = 0;
         if (!*p || *p == '#')
             continue;
+        if (prefix(p, "alert_") || prefix(p, "battery_")) {
+            if (section || !alert_config(p))
+                goto bad;
+            continue;
+        }
         if (*p == '[') {
             if (tail - p < 3 || tail[-1] != ']')
                 goto bad;
@@ -274,15 +280,49 @@ void hidden_load(const char *path)
     fclose(f);
 }
 
+/* DOS rename() cannot replace an existing file. Keep a backup until the
+ * new list is installed; use valid 8.3 scratch names in the same directory. */
+#ifdef HOME_DOS
+static int exists_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    fclose(f);
+    return 1;
+}
+#endif
+
 int hidden_save(const char *path)
 {
     FILE *f;
     char tmp[512];
     int i, ok = 1;
+#ifdef HOME_DOS
+    char backup[512];
+    const char *base = path, *p;
+    size_t dirlen;
+    int had_old;
+    for (p = path; *p; p++)
+        if (*p == '/' || *p == '\\' || *p == ':')
+            base = p + 1;
+    dirlen = (size_t)(base - path);
+    if (dirlen + sizeof("HOMESAVE.$$$") > sizeof(tmp) ||
+        contains(base, "HOMESAVE.$$$") || contains(base, "HOMESAVE.BAK"))
+        return 0;
+    memcpy(tmp, path, dirlen);
+    strcpy(tmp + dirlen, "HOMESAVE.$$$");
+    memcpy(backup, path, dirlen);
+    strcpy(backup + dirlen, "HOMESAVE.BAK");
+    /* Never overwrite a leftover backup (e.g. after a power failure). */
+    if (exists_file(tmp) || exists_file(backup))
+        return 0;
+#else
     if (strlen(path) + 5 >= sizeof(tmp))
         return 0;
     strcpy(tmp, path);
     strcat(tmp, ".tmp");
+#endif
     f = fopen(tmp, "w");
     if (!f)
         return 0;
@@ -295,10 +335,26 @@ int hidden_save(const char *path)
         remove(tmp);
         return 0;
     }
+#ifdef HOME_DOS
+    had_old = exists_file(path);
+    if (had_old && rename(path, backup)) {
+        remove(tmp);
+        return 0;
+    }
+    if (rename(tmp, path)) {
+        if (had_old)
+            rename(backup, path);
+        remove(tmp);
+        return 0;
+    }
+    if (had_old)
+        remove(backup);
+#else
     if (rename(tmp, path)) {
         remove(tmp);
         return 0;
     }
+#endif
     return 1;
 }
 
@@ -323,6 +379,7 @@ void model_clear(void)
         free(ents[i]);
     }
     nent = overflow = 0;
+    alert_changed();
 }
 
 static int key_allowed(const char *key)
@@ -489,6 +546,11 @@ static int numeric(const char *s, double *v);
 
 void model_message(const char *topic, const char *value)
 {
+    model_message_live(topic, value, 1);
+}
+
+void model_message_live(const char *topic, const char *value, int retained)
+{
     const char *a, *b, *c;
     char key[KEYLEN + 1];
     size_t n;
@@ -549,11 +611,15 @@ void model_message(const char *topic, const char *value)
             else e->increment = value_num;
         }
     } else if (!strcmp(c, "state")) {
+        alert_transition(e, value, retained);
         copystr(e->state, VAL, value);
         e->seen = *value != 0;
+        e->alert_baseline = e->seen;
+        alert_changed();
     } else if (!strcmp(c, "friendly_name")) {
         attr_string(e->name, value);
         update_display_name(e);
+        alert_changed();
     } else if (!strcmp(c, "current_temperature") || !strcmp(c, "brightness") || (!strcmp(c, "temperature") && prefix(key, "weather/")))
         copystr(e->now, VAL, value);
     else if (!strcmp(c, "temperature"))
@@ -593,6 +659,50 @@ static int numeric(const char *s, double * v)
     char *end;
     *v = strtod(s, &end);
     return end != s && !*end && *v >= -1000000.0 && *v <= 1000000.0;
+}
+
+/* Battery detection uses original labels, never stripped display names. */
+static int word(const char *s, const char *token)
+{
+    const char *p;
+    size_t i, n = strlen(token);
+    for (p = s; *p; p++) {
+        if (p != s && isalnum((unsigned char)p[-1])) continue;
+        for (i = 0; i < n && p[i] &&
+             tolower((unsigned char)p[i]) == (unsigned char)token[i]; i++) {}
+        if (i == n && !isalnum((unsigned char)p[i])) return 1;
+    }
+    return 0;
+}
+
+int model_battery(const Entity *e, double *value)
+{
+    static const char *excluded[] = {"voltage", "temperature", "charging",
+        "charger", "current", "power", "health", "cycles", "capacity",
+        "runtime", "time", "energy", "status"};
+    unsigned i;
+    if (!e || !e->seen || !prefix(e->key, "sensor/") ||
+        (!word(e->key, "battery") && !word(e->name, "battery")) ||
+        !numeric(e->state, value) || *value < 0 || *value > 100) return 0;
+    for (i = 0; i < sizeof(excluded) / sizeof(excluded[0]); i++)
+        if (word(e->key, excluded[i]) || word(e->name, excluded[i])) return 0;
+    return 1;
+}
+
+int model_brightness(const Entity *e, int *percent)
+{
+    Level l;
+    if (!e || !dimmable(e) || !model_level(e, &l)) return 0;
+    *percent = (int)(l.value * 100 / 255 + .5);
+    return 1;
+}
+
+unsigned char brightness_colour(int percent)
+{
+    if (!percent) return DIM;
+    if (percent <= 33) return BAD;
+    if (percent <= 66) return WARN;
+    return WHITE;
 }
 
 /* Absolute control is limited to the existing bridge's command contract.

@@ -1,4 +1,4 @@
-# HOME 0.5.2 — Domestic Telemetry System
+# HOME 0.7.3 — Domestic Telemetry System
 
 A cassette-futurist MQTT home automation console for Linux, designed for a
 future MS-DOS port. Inspired by Zapple-II HOME.COM 0.5. No Home Assistant API,
@@ -28,8 +28,9 @@ Python 3. Use an ANSI-compatible terminal (Linux console, xterm or SSH).
 Auto chooses UTF-8 when the effective locale environment names UTF-8/UTF8,
 otherwise VT100. A terminal's actual encoding can differ from its locale;
 use an explicit override in that case. ASCII changes the border glyphs, not
-other ANSI terminal controls. VT100 uses 7-bit output, groups graphics runs,
-restores ASCII at frame boundaries and uses traditional bold SGR colours.
+other ANSI terminal controls. VT100 groups graphics runs, restores ASCII at
+frame boundaries and uses traditional bold SGR text colours. Output is 7-bit
+except for direct PC full-block glyphs on the non-UTF-8 Linux console.
 No additional libraries are required. On Slackware 8.1, try `./home --charset=vt100`.
 
 The clock falls back to ANSI C `time()` when `CLOCK_MONOTONIC` is missing
@@ -55,6 +56,68 @@ anonymous access. Optional global `include substring` and `exclude substring`
 lines follow. Global includes OR-match the domain/entity key; exclusions override
 includes and also match friendly names. Global rules apply to every view.
 Lines beginning with # after the credentials are comments.
+
+### Alerts and percentage levels (v0.7)
+
+Battery percentages are detected automatically for numeric `sensor/` entities
+whose original key or friendly name contains the word `battery`. Obvious
+voltage, temperature, charging, capacity and other non-level metrics are
+excluded; this is a heuristic, not Home Assistant device-class metadata.
+Low battery (0–20%, inclusive) is bright red and creates an active alert;
+above 20 through 60% is bright yellow; above 60% is bright green. Override the
+thresholds using `battery_low 20` and `battery_medium 60` before any named screen.
+Dimmable lights display the reported brightness as a rounded percentage,
+not a target. The raw MQTT command range remains 0–255. Wide screens have
+inline gauges for both brightness and batteries; narrow screens retain the
+percentage and the detail gauge. Battery percentages have a coloured bullet
+(CP437 / Unicode / DEC graphics, or `*` in ASCII mode). All gauges use solid
+inverse-video spaces on a black track on terminals with bright backgrounds.
+Dimmer text and gauges share one palette: 0% grey, 1–33% bright red,
+34–66% bright yellow, 67–100% bright white. No brown for dimmers.
+On the Linux console (`TERM=linux`) and DOS, bright fills use solid
+foreground blocks instead of dim or blinking backgrounds; ASCII mode on
+these backends uses `#` for bright fills. Battery dots, percentages and gauges
+share the same bright red/yellow/green palette.
+
+Alerts is the first built-in view, above All Entities (the startup view).
+F8 opens it (F8 again returns to All Entities). Its sidebar entry is bright
+red when a new condition or transition has occurred since the last visit;
+otherwise it is white. Viewing Alerts clears the new-alert indicator, not
+active conditions or event history. A condition that resolves and recurs is
+new again; repeat telemetry is not. The indicator is session-local. After a
+manual reconnect clears the entity database, rediscovered active conditions
+are considered new. The header displays active/event counts.
+Active conditions are recalculated from known states and vanish when resolved;
+Enter acknowledges the selected event and F9 clears the event history only.
+Use the usual navigation keys. Events are session-local, newest first, with
+128 retained entries; the oldest is evicted if full. Active count includes all
+matching conditions, but only the first 128 are listed. Offline conditions
+are last-known states, not proof of current safety. No alerts are persisted.
+The global discovery filters still apply; Hide and per-screen filters do not
+silence alerts. Rules are optional; automatic low-battery detection works
+with existing configs. Put rules before any `[screen]`:
+
+```text
+alert_state garage_door = open "Garage door open"
+alert_state water_leak = on "Water leak detected"
+alert_state freezer_temperature > -12 "Freezer too warm"
+alert_transition samsung_washer*running on off "Washing machine finished"
+alert_transition samsung_dryer*running on off "Dryer finished"
+alert_transition dishwasher*running on off "Dishwasher finished"
+```
+
+Patterns are case-insensitive substrings of original entity keys or friendly
+names; `*` matches any sequence. Use quotes for tokens containing spaces.
+State operators: `=`, `==`, `!=`, `<`, `<=`, `>`, `>=` (ordering is numeric;
+equality is case-insensitive text). The `=` may be omitted for equality.
+Transition rules require exact previous
+and new state tokens (case-insensitive). Labels with spaces must be quoted.
+Rules are limited to 64; multiple matching rules can create multiple alerts.
+First observations and retained MQTT PUBLISH packets establish a baseline,
+never a completion event. A reconnect resets baselines but retains event
+history. Transitions while disconnected cannot be reconstructed. Use exact
+running-state topics and verify their real state values before relying on
+completion alerts. HOME is not a safety-critical alarm system.
 
 ### Display-name cleanup
 
@@ -166,6 +229,8 @@ support a complete Unicode-to-DOS conversion.
 | F6 / S | Save hidden list |
 | Space | Toggle light or switch |
 | F7 / Enter | Open level control for supported entity |
+| F8 | Open Alerts / return to All Entities |
+| F9 / Enter (Alerts) | Acknowledge all / selected event |
 | + / - | Adjust dimmable light, Nest setpoint, select or number |
 | L / O | Lock / unlock (unlock asks Y confirmation) |
 | R | Reconnect and rediscover (clears old states) |
@@ -245,6 +310,7 @@ used during development.
 |---|---|
 | `home.h` | Shared types, screen cells, normalized keys and backend contracts |
 | `model.c` | Entity discovery/filtering, config, persistence, command construction |
+| `alerts.c` | Portable alert rules, thresholds, active conditions and event history |
 | `mqtt.c` | Portable packet codec, incremental receive parser, keepalive/session |
 | `ui.c` | Shared adaptive character-cell UI, keyboard actions and main loop |
 | `netunix.c` | POSIX sockets, DNS, nonblocking reads, clock with ANSI C fallback |
@@ -272,3 +338,13 @@ ASCII restoration, and exercise 80x24, 80x50, 132x43, 60x16 and resizing to 132x
 The broker test verifies CONNECT, SUBSCRIBE, fragmented retained discovery,
 non-retained PUBLISH and DISCONNECT. This is not a real-broker or HA end-to-end
 test. Use `--demo` for a visual smoke test before connecting to your broker.
+
+## v0.6: DOS backend (experimental source port)
+
+See `README.DOS` for build and networking instructions. The DOS build
+uses Open Watcom 32-bit DOS/4GW and Watt-32, with direct CP437 video
+memory, BIOS keyboard/geometry, and FAT-safe hidden-list replacement.
+The original `make` Linux build is unchanged. The DOS configuration
+defaults to `home.cfg` in the working directory. The full source tree
+is shared; no bridge changes are required. No DOS executable is
+included, and native DOS compilation/runtime remain unverified.

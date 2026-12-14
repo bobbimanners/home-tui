@@ -35,7 +35,8 @@
 #define K_F7 272
 #define K_F8 273
 #define K_F9 274
-/* PC text attributes, CP437 glyphs. */
+/* PC text attributes, CP437 glyphs. Bit 7 denotes bright background
+ * (not blink); backends render it without changing the hardware palette. */
 #define BLUE 0x1f
 #define CYAN 0x1b
 #define WHITE 0x1f
@@ -52,6 +53,8 @@
 #define DIALOG 0x70
 #define CUSTOM 0x1e
 #define CUSTOM_SEL 0x3e
+#define MAXALERTRULE 64
+#define MAXALERT 128
 #define LEVEL_ABSOLUTE 1
 #define LEVEL_RELATIVE 2
 
@@ -83,7 +86,9 @@ typedef struct {
 Config;
 typedef struct {
     char key[KEYLEN + 1], name[VAL], state[VAL], now[VAL], target[VAL], modes[VAL];
-    int hidden, seen;
+    int hidden, seen, alert_baseline;
+    /* One bit per active rule, plus the automatic battery condition. */
+    unsigned char alert_flags[(MAXALERTRULE + 8) / 8];
     unsigned range_flags;
     double minimum, maximum, increment;
     char *display_name;
@@ -108,6 +113,26 @@ int hidden_save(const char *);
 int hidden_toggle(Entity *);
 void model_clear(void);
 void model_message(const char *, const char *);
+void model_message_live(const char *, const char *, int);
+int model_battery(const Entity *, double *);
+int model_brightness(const Entity *, int *);
+unsigned char battery_colour(double);
+unsigned char brightness_colour(int);
+/* Alerts: presentation-independent, bounded event history. */
+int alert_config(const char *);
+void alert_config_clear(void);
+void alert_changed(void);
+void alert_transition(const Entity *, const char *, int);
+void alert_reset_baselines(void);
+void alert_refresh(void);
+int alert_unread(void);
+void alert_mark_seen(void);
+unsigned long alert_active_count(void);
+int alert_event_count(void);
+int alert_rows(void);
+int alert_row(int, char *, size_t, char *, size_t);
+void alert_ack(int);
+void alert_ack_all(void);
 int model_visible(const Entity *);
 const char *model_name(const Entity *);
 int model_control(const Entity *);

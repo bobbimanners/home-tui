@@ -1,6 +1,9 @@
 # Local fake broker + pseudo-terminal. No real devices are accessed.
 import os, pty, socket, struct, subprocess, tempfile, time, threading, fcntl, termios, select
 
+# Make ordinary PTY tests deterministic regardless of the host terminal.
+os.environ["TERM"] = "xterm"
+
 def packet(sock):
     def read(n):
         out=b''
@@ -174,30 +177,31 @@ with tempfile.TemporaryDirectory() as d:
                 "[Everything else]\nexclude light/\n")
     m, p = spawn(['--demo', '-c', conf, '--charset=vt100'], 80, 24)
     out = capture(m)
-    assert b'9/9 entities' in out and b'Security' in out and b'Lighting' in out
+    assert b'12/12 entities' in out and b'Security' in out and b'Lighting' in out
     assert b'\x1b[0;1;33;44m' in out and b'>Security' in out
     assert b'\x1b[0;22;30;46m\x1b(B ENTITIES ' in out, out[:1000]
     press(m, b'\t')
     out = snapshot(m, 60, 16)
     assert b'\x1b[0;22;30;46m\x1b(B SCREENS ' in out
-    press(m, b'\x1b[B')
+    press(m, b'\x1b[B')  # Security
     out = snapshot(m, 80, 24)
-    assert b'1/9 entities' in out and b'Front door' in out and b'Kitchen lights' not in out
+    assert b'1/12 entities' in out and b'Front door' in out and b'Kitchen lights' not in out
     press(m, b'\x1b[B')
     out = snapshot(m, 60, 16)
-    assert b'1/9 entities' in out and b'Kitchen' in out and b'Kitchen lights' not in out and b'Front door' not in out
+    assert b'1/12 entities' in out and b'Kitchen' in out and b'Kitchen lights' not in out and b'Front door' not in out
     press(m, b'\x1b[B')
     out = snapshot(m, 80, 24)
-    assert b'1/9 entities' in out and b'Laundry switch' in out and b'Washer cycle' not in out
+    assert b'1/12 entities' in out and b'Laundry switch' in out and b'Washer cycle' not in out
     press(m, b'\x1b[B')
     out = snapshot(m, 60, 16)
-    assert b'8/9 entities' in out
+    assert b'11/12 entities' in out
     press(m, b'\x1b[H')
+    press(m, b'\x1b[B')  # All Entities, immediately below Alerts
     out = snapshot(m, 80, 24)
-    assert b'9/9 entities' in out
+    assert b'12/12 entities' in out
     press(m, b'\x1b[F')
     out = snapshot(m, 60, 16)
-    assert b'Other' in out and b'0/9 entities' in out
+    assert b'Other' in out and b'0/12 entities' in out
     done(m,p)
 print('custom screens, global exclusions, focus and narrow-screen scrolling: OK')
 
@@ -269,3 +273,111 @@ assert not errors, errors
 assert received == [(b'control/climate/nest_thermostat/temperature', v)
                     for v in (b'22.5', b'22', b'22.5', b'21.5')], received
 print('Nest half-degree shortcuts and slider MQTT payloads: OK')
+
+# Actual MQTT RETAIN bit, live transitions and reconnect. Drive the broker
+# directly from the test thread so updates have deterministic ordering.
+server = socket.socket()
+server.bind(('127.0.0.1', 0)); server.listen(); server.settimeout(5)
+with tempfile.TemporaryDirectory() as d:
+    conf = os.path.join(d, 'home.cfg')
+    with open(conf, 'w') as f:
+        f.write('127.0.0.1\n%d\n\n\n' % server.getsockname()[1])
+        f.write('alert_transition washer*running on off "Washer finished"\n')
+        f.write('alert_state garage_door = open "Garage door open"\n')
+    m,p = spawn(['-c',conf,'--charset=vt100'],132,43,cwd=d)
+    def accept_alert_broker():
+        s,_ = server.accept(); s.settimeout(5)
+        assert packet(s)[0] == 0x10
+        s.sendall(b'\x20\x02\x00\x00')
+        assert packet(s)[0] == 0x82
+        s.sendall(b'\x90\x0e\x00\x01'+b'\x00'*12)
+        return s
+    def send_state(s, key, value, retain=True):
+        data = pub('house/'+key+'/state',value)
+        s.sendall(data if retain else b'\x30'+data[1:])
+    s = accept_alert_broker()
+    washer = 'binary_sensor/washer_running'
+    battery = 'sensor/door_battery'
+    garage = 'binary_sensor/garage_door'
+    send_state(s,washer,'on'); send_state(s,washer,'off')
+    send_state(s,battery,'14'); send_state(s,garage,'open')
+    s.sendall(pub('house/light/kitchen/state','on')+
+              pub('house/light/kitchen/supported_color_modes','["brightness"]')+
+              pub('house/light/kitchen/brightness','128'))
+    capture(m,.4)
+    out = snapshot(m,131,43)
+    assert b'50%' in out and b'14%' in out and b'====' not in out, out[-2000:]
+    assert b'\x1b[0;1;31;44m\x1b(B Alerts (2)' in out and out.index(b'Alerts (2)') < out.index(b'All entities')
+    # Bright foregrounds must stay bright when converted to gauge fills.
+    assert b'\x1b(0~\x1b(B 14%' in out
+    assert b'\x1b[0;30;101m  ' in out
+    assert b'\x1b[0;30;103m        ' in out
+    assert b'\x1b[0;1;33;44m' in out
+    for raw, pct, bg, fg, length in [('64', b'25%', 101, 31, 4),
+                                      ('255', b'100%', 107, 37, 15),
+                                      ('128', b'50%', 103, 33, 8)]:
+        s.sendall(pub('house/light/kitchen/brightness',raw))
+        capture(m,.2)
+        snapshot(m,131,43)
+        out = snapshot(m,132,43)
+        assert b'on '+pct in out
+        assert ('\x1b[0;30;%dm' % bg).encode()+b' '*length in out
+        assert ('\x1b[0;1;%d;44m' % fg).encode() in out
+    # Medium battery alone must render yellow text, dot and solid fill.
+    s.sendall(pub('house/light/kitchen/state','off'))
+    send_state(s,battery,'40',False)
+    capture(m,.2)
+    snapshot(m,131,43)
+    out = snapshot(m,132,43)
+    assert b'\x1b[0;1;33;44m\x1b(0~\x1b(B Battery: 40%' in out
+    assert any((b'\x1b[0;1;33;%dm\x1b(0~\x1b(B 40%%' % bg) in out
+               for bg in (44, 46, 47)), out[:3000:]
+    assert b'\x1b[0;30;103m      ' in out
+    assert b'\x1b[0;30;43m' not in out
+    send_state(s,battery,'14',False)
+    capture(m,.2)
+    snapshot(m,131,43)
+    press(m,b'\x1b[19~')
+    out = snapshot(m,132,43)
+    assert b'2 active / 0 events' in out and b'Low battery' in out
+    assert b'Garage door open' in out and b'Washer finished' not in out
+    press(m,b'\x1b[19~')  # leave Alerts; active conditions remain, now white
+    out = snapshot(m,131,43)
+    assert b'\x1b[0;1;37;44m\x1b(B Alerts (2)' in out
+    send_state(s,garage,'open',False)  # duplicate condition is not new
+    capture(m,.2)
+    send_state(s,washer,'on',False); send_state(s,washer,'off',False)
+    send_state(s,washer,'off',False)
+    capture(m,.3)
+    out = snapshot(m,132,43)
+    assert b'\x1b[0;1;31;44m\x1b(B Alerts (3)' in out
+    press(m,b'\x1b[19~')
+    out = snapshot(m,131,43)
+    assert b'2 active / 1 events' in out and b'Washer finished' in out
+    press(m,b'\x1b[F'); press(m,b'\r') # acknowledge event only
+    out = snapshot(m,132,43); assert b'2 active / 0 events' in out
+    send_state(s,battery,'80',False); send_state(s,garage,'closed',False)
+    send_state(s,washer,'on',False); send_state(s,washer,'off',False)
+    capture(m,.3)
+    out = snapshot(m,131,43); assert b'0 active / 1 events' in out
+    press(m,b'r'); assert packet(s)[0] == 0xe0; s.close()
+    s = accept_alert_broker()
+    send_state(s,washer,'on'); send_state(s,washer,'off')
+    capture(m,.3)
+    out = snapshot(m,132,43); assert b'0 active / 1 events' in out
+    press(m,b'\x1b[20~'); out = snapshot(m,131,43)
+    assert b'0 active / 0 events' in out
+    done(m,p); assert packet(s)[0] == 0xe0; s.close()
+server.close()
+print('alerts UI, battery colours, inline dimmer gauge, RETAIN bit, reconnect and acknowledgement: OK')
+
+# Linux console cannot display bright backgrounds; use full bright glyphs.
+for mode, block in [('vt100', b'\x1b(U'+b'\xdb'*8),
+                    ('utf8', '█'.encode()*8), ('ascii', b'#'*8)]:
+    m,p=spawn(['--demo','--charset='+mode],132,43,
+              env=dict(os.environ,TERM='linux',LC_ALL='C'))
+    out=capture(m,.4)
+    assert b'\x1b[0;1;33;40m' in out and block in out
+    assert b'\x1b[0;30;103m' not in out
+    done(m,p)
+print('Linux console bright gauge fallbacks: OK')

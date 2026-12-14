@@ -10,8 +10,12 @@ static const char *domains[] = {
     "binary_sensor", "select", "number", "weather", "Other"
 };
 #define NDOM ((int)(sizeof(domains) / sizeof(domains[0])))
-static int domain, controls, showhidden, focus, editing, dirty, demo, help;
+#define NAV_ALERTS 0
+#define NAV_ALL 1
+static int domain = NAV_ALL;
+static int controls, showhidden, focus, editing, dirty, demo, help;
 static int top, sel, nview, confirm, navtop;
+static int alert_sel, alert_top;
 static Entity *view[MAXENT];
 static char query[VAL], status[320], confirmkey[KEYLEN + 1];
 static const char *hidpath;
@@ -75,19 +79,19 @@ static void box(int x, int y, int w, int h, const char *title, int active)
     text(x + 2, y, w - 4, title, active ? BAR : CYAN);
 }
 
-/* Navigation order: All, custom screens, then built-in domains. */
+/* Navigation order: Alerts, All, custom screens, built-in domains. */
 static int nav_count(void)
 {
-    return NDOM + cfg.nscreens;
+    return NDOM + cfg.nscreens + 1;
 }
 
 static const char *nav_name(int index)
 {
-    if (index == 0)
-        return domains[0];
-    if (index <= cfg.nscreens)
-        return cfg.screens[index - 1].name;
-    return domains[index - cfg.nscreens];
+    if (index == NAV_ALERTS) return "Alerts";
+    if (index == NAV_ALL) return domains[0];
+    if (index <= cfg.nscreens + 1)
+        return cfg.screens[index - 2].name;
+    return domains[index - cfg.nscreens - 1];
 }
 
 static int cat(const Entity *e)
@@ -104,11 +108,12 @@ static int cat(const Entity *e)
 
 static int nav_match(const Entity *e)
 {
-    if (!domain)
+    if (domain == NAV_ALL)
         return 1;
-    if (domain <= cfg.nscreens)
-        return model_screen_match(e, domain - 1);
-    return cat(e) == domain - cfg.nscreens;
+    if (domain == NAV_ALERTS) return 0;
+    if (domain <= cfg.nscreens + 1)
+        return model_screen_match(e, domain - 2);
+    return cat(e) == domain - cfg.nscreens - 1;
 }
 
 static int cmp(const void * a, const void * b)
@@ -128,6 +133,7 @@ static void rebuild(void)
     Entity *old = sel < nview ? view[sel] : NULL;
     int i, pos = -1;
     nview = 0;
+    if (domain == NAV_ALERTS) { sel = top = 0; return; }
     for (i = 0; i < nent; i++) {
         Entity *e = ents[i];
         if (!model_visible(e) || (!showhidden && e->hidden) || (controls && !model_control(e)) || !nav_match(e))
@@ -174,16 +180,39 @@ static void reset_view(void)
     nview = sel = top = 0;
 }
 
-/* Use coloured cells rather than Unicode blocks: identical on DOS and VT100. */
-static void gauge(int x, int y, int width, const Level *l, double value)
+/* Solid inverse-video spaces. Preserve foreground intensity when moving
+ * the colour to the background; backends handle bit 7 without blinking.
+ * An empty black track makes the gauge visible even on a selected row. */
+static void fraction_gauge(int x, int y, int width, double fraction,
+                           unsigned char colour)
 {
     int count;
-    double fraction = (value - l->min) / (l->max - l->min);
+    unsigned char inverse;
+
+    if (width <= 0) return;
     if (fraction < 0) fraction = 0;
     if (fraction > 1) fraction = 1;
     count = (int)(fraction * width + 0.5);
-    fill(x, y, width, '.', 0x70);
-    fill(x, y, count, ' ', 0x30);
+    inverse = (unsigned char)((colour & 15) << 4);
+    fill(x, y, width, ' ', 0x07);
+    fill(x, y, count, ' ', inverse);
+}
+
+static void gauge(int x, int y, int width, const Level *l, double value,
+                  unsigned char colour)
+{
+    if (l->max <= l->min) return;
+    fraction_gauge(x, y, width, (value - l->min) / (l->max - l->min), colour);
+}
+
+/* CP437 bullet; the terminal backend maps it to Unicode, DEC or ASCII. */
+static void battery_label(int x, int y, int width, const char *label,
+                          unsigned char colour)
+{
+    if (width < 3) return;
+    put(x, y, 7, colour);
+    put(x + 1, y, ' ', colour);
+    text(x + 2, y, width - 2, label, colour);
 }
 
 static void draw_level(void)
@@ -192,6 +221,7 @@ static void draw_level(void)
     int x, y, w;
     char b[200];
     double value;
+    int dimmer, preview_percent, actual_percent, offset;
     if (!level_entity) return;
     w = cols - 8;
     if (w > 66) w = 66;
@@ -208,13 +238,27 @@ static void draw_level(void)
         return;
     }
     value = l.kind == LEVEL_ABSOLUTE ? level_draft : l.value;
-    if (!strcmp(model_action(level_entity), "DIM"))
-        sprintf(b, "Level: %3d%% (%g/255)   Actual: %g", (int)(value * 100 / 255 + .5), value, l.value);
-    else
+    dimmer = !strcmp(model_action(level_entity), "DIM");
+    if (dimmer) {
+        preview_percent = (int)(value * 100 / 255 + .5);
+        actual_percent = (int)(l.value * 100 / 255 + .5);
+        sprintf(b, "%s: %d%%", level_changed ? "Preview" : "Level",
+                preview_percent);
+        text(x + 2, y + 2, w - 4, b, brightness_colour(preview_percent));
+        offset = (int)strlen(b) + 3;
+        sprintf(b, "Current: %d%%", actual_percent);
+        text(x + 2 + offset, y + 2, w - 4 - offset, b,
+             brightness_colour(actual_percent));
+        gauge(x + 2, y + 3, w - 4, &l, value,
+              brightness_colour(preview_percent));
+    } else {
         sprintf(b, "%s: %g   Actual: %g", l.kind == LEVEL_ABSOLUTE ? "Target" : "Level", value, l.value);
-    text(x + 2, y + 2, w - 4, b, CUSTOM);
-    gauge(x + 2, y + 3, w - 4, &l, value);
-    if (l.step > 0) sprintf(b, "MIN %g     MAX %g     STEP %g", l.min, l.max, l.step);
+        text(x + 2, y + 2, w - 4, b, CUSTOM);
+        gauge(x + 2, y + 3, w - 4, &l, value, CYAN);
+    }
+    if (!strcmp(model_action(level_entity), "DIM"))
+        strcpy(b, "MIN 0%     MAX 100%     Fine ~0.4%");
+    else if (l.step > 0) sprintf(b, "MIN %g     MAX %g     STEP %g", l.min, l.max, l.step);
     else sprintf(b, "MIN %g     MAX %g     STEP unknown", l.min, l.max);
     text(x + 2, y + 4, w - 4, b, CYAN);
     if (l.kind == LEVEL_ABSOLUTE) {
@@ -230,9 +274,43 @@ static void draw_level(void)
     }
 }
 
+/* Alerts are a read-only view, apart from acknowledging event history. */
+static void draw_alerts(int x, int w)
+{
+    int i, y, kind, count = alert_rows();
+    unsigned char a;
+    char b[400], detail[KEYLEN + 1];
+    if (alert_sel >= count) alert_sel = count - 1;
+    if (alert_sel < 0) alert_sel = 0;
+    if (alert_top > alert_sel) alert_top = alert_sel;
+    if (alert_sel >= alert_top + page()) alert_top = alert_sel - page() + 1;
+    sprintf(b, "%lu active / %d events%s", alert_active_count(), alert_event_count(),
+            alert_active_count() > MAXALERT ? " (active list capped)" : "");
+    text(x + 2, 3, w - 4, b, CYAN);
+    for (i = 0; i < page() && alert_top + i < count; i++) {
+        y = 4 + i;
+        kind = alert_row(alert_top + i, b, sizeof(b), detail, sizeof(detail));
+        a = kind == 1 ? BAD : GOOD;
+        if (alert_top + i == alert_sel) {
+            a = (a & 15) | (focus ? 0x70 : 0x30);
+            fill(x + 1, y, w - 2, ' ', focus ? INACTIVE_SEL : SEL);
+        }
+        text(x + 2, y, w - 4, b, a);
+    }
+    if (!count) text(x + 2, 5, w - 4, "No active conditions or recent events.", GOOD);
+    box(0, rows - 6, cols, 4, " ALERT DETAIL ", 0);
+    if (alert_row(alert_sel, b, sizeof(b), detail, sizeof(detail))) {
+        text(2, rows - 5, cols - 4, detail, WHITE);
+        text(2, rows - 4, cols - 4, b, CYAN);
+    }
+    if (!demo && !mqtt_ready)
+        text(2, rows - 4, cols - 4, "Offline: conditions may be stale.", WARN);
+}
+
 static void draw(void)
 {
-    int x, y, i, left, w, sw, nw, aw, tw, dx, first;
+    int x, y, i, left, w, sw, nw, aw, tw, dx, first, percent, gw;
+    double battery;
     char b[400];
     Entity *e;
     unsigned char a, state_attr;
@@ -244,10 +322,27 @@ static void draw(void)
         text(0, 0, cols, "HOME: enlarge terminal (60x16 minimum). Q quits.", WARN);
         return;
     }
+    if (domain == NAV_ALERTS) alert_mark_seen();
     fill(0, 0, cols, ' ', BAR);
-    text(1, 0, cols - 2, "H O M E  /  0.5.2     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
-    sprintf(b, "%s:%u  |  %s  |  %d/%d entities%s", cfg.host, cfg.port, demo ? "DEMO" : mqtt_error, nview, nent, overflow ? " [LIMIT]" : "");
+    text(1, 0, cols - 2, "H O M E  /  0.7.3     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
+    if (domain == NAV_ALERTS)
+        sprintf(b, "%s:%u  |  %s  |  %d entities%s", cfg.host, cfg.port,
+                demo ? "DEMO" : mqtt_error, nent, overflow ? " [LIMIT]" : "");
+    else
+        sprintf(b, "%s:%u  |  %s  |  %d/%d entities%s", cfg.host, cfg.port,
+                demo ? "DEMO" : mqtt_error, nview, nent, overflow ? " [LIMIT]" : "");
     text(1, 1, cols - 2, b, (demo || mqtt_ready) ? GOOD : WARN);
+    sprintf(b, "ALERTS %lu/%d", alert_active_count(), alert_event_count());
+    i = (int)strlen(b);
+    if (cols >= 80) {
+        fill(cols - i - 2, 0, i + 1, ' ', BAR);
+        text(cols - i - 1, 0, i, b,
+             alert_unread() ? 0x3c : BAR);
+    } else {
+        fill(cols - i - 1, 1, i + 1, ' ', NORMAL);
+        text(cols - i - 1, 1, i, b,
+             alert_unread() ? BAD : WHITE);
+    }
     left = cols / 5;
     if (left < 17)
         left = 17;
@@ -266,19 +361,31 @@ static void draw(void)
         navtop = 0;
     first = navtop;
     for (i = first; i < nav_count() && i - first < rows - 10; i++) {
-        int custom = i > 0 && i <= cfg.nscreens;
+        int custom = i > 1 && i <= cfg.nscreens + 1;
         a = i == domain ? (focus ? (custom ? CUSTOM_SEL : SEL) : INACTIVE_SEL)
                         : (custom ? CUSTOM : CYAN);
         fill(1, 3 + i - first, left - 2, ' ', a);
         if (custom) put(1, 3 + i - first, '>', a);
-        text(2, 3 + i - first, left - 3, nav_name(i), a);
+        if (i == NAV_ALERTS) {
+            /* Keep the white/red text distinct from normal cyan categories,
+             * with a dark background when this is the inactive selection. */
+            a = (unsigned char)((i == domain ? (focus ? 0x30 : 0x00) : 0x10) |
+                               (alert_unread() ? 12 : 15));
+            fill(1, 3 + i - first, left - 2, ' ', a);
+            sprintf(b, "Alerts (%lu)", alert_active_count() + alert_event_count());
+            text(2, 3 + i - first, left - 3, b, a);
+        } else text(2, 3 + i - first, left - 3, nav_name(i), a);
     }
     if (first > 0)
         put(left - 2, 2, '^', ACTIVE_BORDER);
     if (i < nav_count())
         put(left - 2, rows - 7, 'v', ACTIVE_BORDER);
-    sprintf(b, " %.47s ", domain ? nav_name(domain) : "ENTITIES");
+    sprintf(b, " %.47s ", domain == NAV_ALL ? "ENTITIES" : nav_name(domain));
     box(x, 2, w, rows - 8, b, !focus);
+    if (domain == NAV_ALERTS) {
+        draw_alerts(x, w);
+        goto footer;
+    }
     dx = x + 2;
     aw = 8;
     tw = cols >= 100 ? 17 : 0;
@@ -306,10 +413,26 @@ static void draw(void)
             else if (!strcmp(e->state, "on") || !strcmp(e->state, "locked"))
                 state_attr = GOOD;
         }
-        text(dx + nw, y, sw - 1, e->state, state_attr);
-        if (tw) {
-            sprintf(b, "%.7s / %.7s", e->now, e->target);
-            text(dx + nw + sw, y, tw - 1, b, a);
+        if (model_battery(e, &battery)) {
+            sprintf(b, "%g%%", battery);
+            state_attr = (a & 0x70) | (battery_colour(battery) & 15);
+            battery_label(dx + nw, y, sw - 1, b, state_attr);
+            if (tw)
+                fraction_gauge(dx + nw + sw, y, tw - 2, battery / 100.0,
+                               state_attr);
+        } else if (model_brightness(e, &percent)) {
+            sprintf(b, "%s %d%%", e->state, percent);
+            state_attr = (a & 0x70) | (brightness_colour(percent) & 15);
+            text(dx + nw, y, sw - 1, b, state_attr);
+            if (tw && model_level(e, &l))
+                gauge(dx + nw + sw, y, tw - 2, &l, l.value, state_attr);
+        } else {
+            text(dx + nw, y, sw - 1, e->state, state_attr);
+            if (tw && (*e->now || *e->target)) {
+                if (*e->target) sprintf(b, "%.7s / %.7s", e->now, e->target);
+                else sprintf(b, "%.15s", e->now);
+                text(dx + nw + sw, y, tw - 1, b, a);
+            }
         }
         text(dx + nw + sw + tw, y, aw, model_action(e), a);
     }
@@ -317,31 +440,47 @@ static void draw(void)
     if (nview) {
         e = view[sel];
         text(2, rows - 5, cols - 4, e->key, WHITE);
-        sprintf(b, "State: %.75s   Now/level: %.40s   Target: %.40s", e->state, e->now, e->target);
-        if (model_level(e, &l)) {
-            int gw = (cols - 4) / 3;
-            if (gw > 30) gw = 30;
+        if (*e->target)
+            sprintf(b, "State: %.75s   Now: %.40s   Target: %.40s", e->state, e->now, e->target);
+        else if (*e->now && strncmp(e->key, "light/", 6))
+            sprintf(b, "State: %.75s   Now: %.40s", e->state, e->now);
+        else sprintf(b, "State: %.75s", e->state);
+        gw = (cols - 4) / 3;
+        if (gw > 30) gw = 30;
+        if (model_battery(e, &battery)) {
+            sprintf(b, "Battery: %g%%", battery);
+            battery_label(2, rows - 4, cols - gw - 5, b, battery_colour(battery));
+            fraction_gauge(cols - gw - 2, rows - 4, gw, battery / 100.0,
+                           battery_colour(battery));
+        } else if (model_level(e, &l)) {
             if (!strcmp(model_action(e), "DIM"))
-                sprintf(b, "Level %d%% (%g/255)  F7 Adjust", (int)(l.value * 100 / 255 + .5), l.value);
+                sprintf(b, "Level %d%%  F7 Adjust", (int)(l.value * 100 / 255 + .5));
             else if (!strcmp(model_action(e), "TEMP"))
                 sprintf(b, "Now %.12s / Target %g  F7 Adjust", e->now, l.value);
             else sprintf(b, "%g [%g..%g]  F7 Adjust", l.value, l.min, l.max);
-            text(2, rows - 4, cols - gw - 5, b, CYAN);
-            gauge(cols - gw - 2, rows - 4, gw, &l, l.value);
+            state_attr = model_brightness(e, &percent) ?
+                         brightness_colour(percent) : CYAN;
+            text(2, rows - 4, cols - gw - 5, b, state_attr);
+            gauge(cols - gw - 2, rows - 4, gw, &l, l.value, state_attr);
         } else text(2, rows - 4, cols - 4, b, CYAN);
     }
+footer:
     sprintf(b, "%s%s%s  /%s%s", controls ? "CTL " : "ALL ", showhidden ? "HIDDEN " : "", dirty ? "UNSAVED " : "", query, editing ? "_" : "");
     if (confirm)
         message = "UNLOCK? Y confirms; any other key cancels";
     else if (help)
-        message = "Tab panels; +/- adjust; F7 level; L/O lock/unlock; R reconnect";
+        message = "Tab panels; +/- adjust; F7 level; F8 alerts; R reconnect";
+    else if (domain == NAV_ALERTS && !*status)
+        message = "Enter acknowledge event; F9 acknowledge all; F8 return";
     else if (editing || !*status)
         message = b;
     else
         message = status;
     text(1, rows - 2, cols - 2, message, confirm ? WARN : CYAN);
     fill(0, rows - 1, cols, ' ', BAR);
-    text(0, rows - 1, cols, " F1 Help F2 Find F3 Ctl F4 Hide F5 Show F6 Save F7 Level F10 Quit", BAR);
+    text(0, rows - 1, cols, domain == NAV_ALERTS ?
+         " F1 Help Enter Ack F9 Ack all F8 Back F10 Quit" :
+         " F1 Help F2 Find F3 Ctl F4 Hide F5 Show F6 Save F7 Level F8 Alerts F10 Quit", BAR);
     draw_level();
 }
 
@@ -497,7 +636,18 @@ static void key(int k)
         return;
     }
     help = 0;
-    if (k == K_F7 || k == '\r' || k == '\n') {
+    if (k == K_F8) {
+        domain = domain == NAV_ALERTS ? NAV_ALL : NAV_ALERTS;
+        focus = 0;
+        reset_view();
+        return;
+    }
+    if (domain == NAV_ALERTS && (k == '\r' || k == '\n')) {
+        if (focus) focus = 0;
+        else alert_ack(alert_sel);
+        return;
+    }
+    if (domain != NAV_ALERTS && (k == K_F7 || k == '\r' || k == '\n')) {
         if (focus && k != K_F7) { focus = 0; return; }
         if (model_level(e, &l)) {
             level_entity = e;
@@ -506,7 +656,7 @@ static void key(int k)
         } else say("No level control or range telemetry for this device.");
         return;
     }
-    if (k == K_F2 || k == '/') {
+    if (domain != NAV_ALERTS && (k == K_F2 || k == '/')) {
         editing = 1;
         return;
     }
@@ -534,6 +684,16 @@ static void key(int k)
             domain = (domain + (k == K_UP || k == 'k' ? nav_count() - 1 : 1)) % nav_count();
         }
         reset_view();
+        return;
+    }
+    if (domain == NAV_ALERTS && k != 'r') {
+        if (k == K_UP || k == 'k') alert_sel--;
+        else if (k == K_DOWN || k == 'j') alert_sel++;
+        else if (k == K_PGUP) alert_sel -= page();
+        else if (k == K_PGDN) alert_sel += page();
+        else if (k == K_HOME) alert_sel = 0;
+        else if (k == K_END) alert_sel = alert_rows() - 1;
+        else if (k == K_F9) alert_ack_all();
         return;
     }
     if (k == K_UP || k == 'k') {
@@ -612,6 +772,10 @@ static void samples(void)
     model_message("house/number/dishwasher_delay/step", "1");
     sample("weather/home", "Weather", "cloudy");
     sample("sensor/freezer", "Freezer temperature", "-18");
+    sample("sensor/front_battery", "Front door battery", "82");
+    sample("sensor/back_battery", "Back door battery", "14");
+    sample("binary_sensor/samsung_washer_running", "Samsung washer running", "on");
+    model_message_live("house/binary_sensor/samsung_washer_running/state", "off", 0);
 }
 
 int main(int argc, char **argv)
@@ -625,7 +789,7 @@ int main(int argc, char **argv)
             demo = 1;
         else if (!strncmp(argv[i], "--charset=", 10)) {
             if (!term_charset(argv[i] + 10)) {
-                fprintf(stderr, "Invalid charset: %s (use auto, utf8, vt100 or ascii)\n", argv[i] + 10);
+                fprintf(stderr, "Invalid charset: %s (see --help)\n", argv[i] + 10);
                 return 1;
             }
         } else if (!strcmp(argv[i], "-c") && i + 1 < argc)
@@ -633,7 +797,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-H") && i + 1 < argc)
             hidpath = argv[++i];
         else {
-            printf("HOME 0.5.2: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
+#ifdef HOME_DOS
+            printf("HOME 0.7.3: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
+#else
+            printf("HOME 0.7.3: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
+#endif
             return strcmp(argv[i], "--help") != 0;
         }
     }
@@ -672,6 +840,7 @@ int main(int argc, char **argv)
         if (!demo)
             mqtt_poll();
         expire_status();
+        alert_refresh();
         rebuild();
         draw();
         term_draw();

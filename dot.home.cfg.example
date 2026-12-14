@@ -1,8 +1,8 @@
-host
+# First four lines: hostname, port, username, password.
+server
 1884
 username
 password
-# First four lines: hostname, port, username, password.
 # Global rules go before the first [screen].
 # include light/
 # exclude diagnostic
@@ -10,6 +10,16 @@ password
 # strip (Diagnostic)
 # strip (*)
 strip DA_WM_TP1_21_COMMON
+
+# Battery thresholds (defaults shown). Low-battery alerts are automatic.
+# battery_low 20
+# battery_medium 60
+# Persistent conditions and live transition events. Adjust patterns to your IDs.
+alert_state garage_door = open "Garage door open"
+alert_state water_leak = on "Water leak detected"
+alert_transition samsung_washer*running on off "Washing machine finished"
+alert_transition samsung_dryer*running on off "Dryer finished"
+alert_transition dishwasher*running on off "Dishwasher finished"
 
 [Security]
 include lock/

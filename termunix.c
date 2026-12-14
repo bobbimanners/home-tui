@@ -18,7 +18,7 @@ static int oldcols, oldrows;
 enum {
     CHAR_AUTO, CHAR_UTF8, CHAR_VT100, CHAR_ASCII
 };
-static int charset = CHAR_AUTO, graphics;
+static int charset = CHAR_AUTO, graphics, linux_console;
 
 /* Keep the Unix home-directory convention out of the portable UI. */
 const char *platform_config_path(void)
@@ -67,12 +67,13 @@ static int detect_charset(void)
         CHAR_UTF8 : CHAR_VT100;
 }
 
-/* G0 is ASCII (B) or DEC Special Graphics (0). Switch only when
+/* G0 is ASCII (B), DEC Special Graphics (0), or Linux PC mapping (U).
+ * Switch only when
  * necessary, and always return to ASCII before leaving a frame. */
 static void graphic_set(int on)
 {
     if (graphics != on) {
-        fputs(on ? "\033(0" : "\033(B", stdout);
+        fputs(on == 2 ? "\033(U" : on ? "\033(0" : "\033(B", stdout);
         graphics = on;
     }
 }
@@ -91,6 +92,8 @@ int term_quit(void)
 int term_open(void)
 {
     struct termios t;
+    const char *term = getenv("TERM");
+    linux_console = term && (!strcmp(term, "linux") || !strncmp(term, "linux-", 6));
     if (!isatty(0) || !isatty(1) || tcgetattr(0, &saved))
         return 0;
     t = saved;
@@ -251,7 +254,14 @@ static void colour(unsigned a)
     static const int map[] = {
         0, 4, 2, 6, 1, 5, 3, 7
     };
-    if (charset == CHAR_UTF8)
+    if ((a & 128) && linux_console) {
+        /* The Linux console has bright foregrounds but not backgrounds. */
+        printf("\033[0;1;%d;40m", 30 + map[(a >> 4) & 7]);
+    } else if (a & 128) {
+        /* aixterm bright backgrounds, also supported by xterm. */
+        printf("\033[0;%d;%dm", (a & 8 ? 90 : 30) + map[a & 7],
+               100 + map[(a >> 4) & 7]);
+    } else if (charset == CHAR_UTF8)
         printf("\033[0;%d;%dm", (a & 8 ? 90 : 30) + map[a & 7], 40 + map[(a >> 4) & 7]);
     else
         /* Traditional SGR brightness works on pre-aixterm consoles. */
@@ -265,6 +275,9 @@ static void glyph(unsigned char c)
         char dec, ascii;
         const char *utf8;
     } lines[] = {
+        {
+            7, '~', '*', "\342\200\242"
+        },
         {
             218, 'l', '+', "\342\224\214"
         },
@@ -341,7 +354,20 @@ void term_draw(void)
                     a = screen[i].attr;
                     colour((unsigned)a);
                 }
-                glyph(screen[i].ch);
+                if (linux_console && (a & 128) && screen[i].ch == ' ') {
+                    /* Solid foreground block instead of a dull or blinking
+                     * background. No global console palette changes. */
+                    if (charset == CHAR_UTF8) {
+                        graphic_set(0);
+                        fputs("\342\226\210", stdout);
+                    } else if (charset == CHAR_ASCII) {
+                        graphic_set(0);
+                        putchar('#');
+                    } else {
+                        graphic_set(2);
+                        putchar(219);
+                    }
+                } else glyph(screen[i].ch);
                 x++;
             } while (x < cols && (force || !old || screen[y * cols + x].ch != old[y * cols + x].ch || screen[y * cols + x].attr != old[y * cols + x].attr));
         }

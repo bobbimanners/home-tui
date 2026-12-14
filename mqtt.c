@@ -59,11 +59,18 @@ int mqtt_open(void)
         0, 4, 'M', 'Q', 'T', 'T', 4, 2, 0, 30, 0, 0
     };
     mqtt_ready = 0;
+    alert_reset_baselines();
     phase = 0;
     ping = 0;
     stage = 0;
-    if (net_open(cfg.host, cfg.port) < 0)
+    if (net_open(cfg.host, cfg.port) < 0) {
+#ifdef HOME_DOS
+        extern const char *net_dos_error(void);
+        return fail(net_dos_error());
+#else
         return fail("Cannot connect to broker (R retries)");
+#endif
+    }
     memcpy(b, base, sizeof(base));
     n = sizeof(base);
     if (*cfg.user) {
@@ -141,7 +148,7 @@ static int dispatch(void)
             return 0;
         memcpy(value, body + 2 + n, len);
         value[len] = 0;
-        model_message(topic, value);
+        model_message_live(topic, value, (header & 1) != 0);
         return 0;
     }
     return fail("Unexpected MQTT packet");
