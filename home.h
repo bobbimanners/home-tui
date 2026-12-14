@@ -87,6 +87,7 @@ Config;
 typedef struct {
     char key[KEYLEN + 1], name[VAL], state[VAL], now[VAL], target[VAL], modes[VAL];
     int hidden, seen, alert_baseline;
+    unsigned char brightness_known;
     /* One bit per active rule, plus the automatic battery condition. */
     unsigned char alert_flags[(MAXALERTRULE + 8) / 8];
     unsigned range_flags;

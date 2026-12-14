@@ -1,4 +1,4 @@
-# HOME 0.7.3 — Domestic Telemetry System
+# HOME 0.7.5 — Domestic Telemetry System
 
 A cassette-futurist MQTT home automation console for Linux, designed for a
 future MS-DOS port. Inspired by Zapple-II HOME.COM 0.5. No Home Assistant API,
@@ -88,8 +88,11 @@ new again; repeat telemetry is not. The indicator is session-local. After a
 manual reconnect clears the entity database, rediscovered active conditions
 are considered new. The header displays active/event counts.
 Active conditions are recalculated from known states and vanish when resolved;
-Enter acknowledges the selected event and F9 clears the event history only.
-Use the usual navigation keys. Events are session-local, newest first, with
+Alert rows are white and initially unselected; arrow keys select a row with
+an inverse-video highlight only while the right pane is focused. Enter acknowledges
+the selected event and F9 clears the event history only. Entity rows use the
+same focus-only highlight, preserving battery and dimmer gauge colours. Esc clears the
+alert selection. Use the usual navigation keys. Events are session-local, newest first, with
 128 retained entries; the oldest is evicted if full. Active count includes all
 matching conditions, but only the first 128 are listed. Offline conditions
 are last-known states, not proof of current safety. No alerts are persisted.
@@ -185,8 +188,8 @@ configuration order. Custom screens have yellow labels and a `>` marker; built-i
 domains remain cyan. Tab or Left focuses the screens pane, Up/Down selects a
 screen immediately, and Right or Tab returns to the entity pane. Page Up/Down
 and Home/End navigate either focused pane. A bright white border and inverse
-cyan title identify the focused pane; its selected row is cyan while the other
-pane's selected row is grey. The sidebar scrolls automatically, with arrows
+cyan title identify the focused pane. The active selection has a cyan background;
+right-pane rows are not highlighted when the left pane has focus. The sidebar scrolls automatically, with arrows
 when more screens are off-screen. Both panes remain available at 60 columns.
 
 The Linux HOME.HID file contains one key per line, **not** CP/M 128-byte records.
@@ -273,6 +276,12 @@ Works with the existing Zapple-II Home Assistant statestream / MQTT bridge:
 * Optional: `house/climate/+/min_temp`, `house/climate/+/max_temp`
 
 Rejection of optional subscriptions does not prevent connecting to the broker.
+
+A light needs a supported dimming colour mode and observed numeric brightness
+(0–255) before HOME offers a slider. An off light with previous valid brightness
+can still be adjusted even if its brightness becomes null. An on light with no
+valid brightness is treated as toggle-only until valid telemetry arrives. A
+real dimmer initially off with no retained brightness must first be turned on.
 
 Entity names and attributes may arrive before state. Only entities with a state
 are displayed. Friendly names support plain strings and basic quoted JSON

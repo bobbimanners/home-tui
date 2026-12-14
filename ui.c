@@ -15,7 +15,7 @@ static const char *domains[] = {
 static int domain = NAV_ALL;
 static int controls, showhidden, focus, editing, dirty, demo, help;
 static int top, sel, nview, confirm, navtop;
-static int alert_sel, alert_top;
+static int alert_sel = -1, alert_top;
 static Entity *view[MAXENT];
 static char query[VAL], status[320], confirmkey[KEYLEN + 1];
 static const char *hidpath;
@@ -134,6 +134,8 @@ static void rebuild(void)
     int i, pos = -1;
     nview = 0;
     if (domain == NAV_ALERTS) { sel = top = 0; return; }
+    alert_sel = -1;
+    alert_top = 0;
     for (i = 0; i < nent; i++) {
         Entity *e = ents[i];
         if (!model_visible(e) || (!showhidden && e->hidden) || (controls && !model_control(e)) || !nav_match(e))
@@ -277,31 +279,35 @@ static void draw_level(void)
 /* Alerts are a read-only view, apart from acknowledging event history. */
 static void draw_alerts(int x, int w)
 {
-    int i, y, kind, count = alert_rows();
-    unsigned char a;
+    int i, y, count = alert_rows();
     char b[400], detail[KEYLEN + 1];
-    if (alert_sel >= count) alert_sel = count - 1;
-    if (alert_sel < 0) alert_sel = 0;
-    if (alert_top > alert_sel) alert_top = alert_sel;
-    if (alert_sel >= alert_top + page()) alert_top = alert_sel - page() + 1;
+    if (alert_sel >= count) alert_sel = -1;
+    if (alert_top > count - page()) alert_top = count - page();
+    if (alert_top < 0) alert_top = 0;
+    if (alert_sel >= 0) {
+        if (alert_top > alert_sel) alert_top = alert_sel;
+        if (alert_sel >= alert_top + page()) alert_top = alert_sel - page() + 1;
+    }
     sprintf(b, "%lu active / %d events%s", alert_active_count(), alert_event_count(),
             alert_active_count() > MAXALERT ? " (active list capped)" : "");
     text(x + 2, 3, w - 4, b, CYAN);
     for (i = 0; i < page() && alert_top + i < count; i++) {
         y = 4 + i;
-        kind = alert_row(alert_top + i, b, sizeof(b), detail, sizeof(detail));
-        a = kind == 1 ? BAD : GOOD;
-        if (alert_top + i == alert_sel) {
-            a = (a & 15) | (focus ? 0x70 : 0x30);
-            fill(x + 1, y, w - 2, ' ', focus ? INACTIVE_SEL : SEL);
+        alert_row(alert_top + i, b, sizeof(b), detail, sizeof(detail));
+        if (!focus && alert_top + i == alert_sel) {
+            fill(x + 1, y, w - 2, ' ', SEL);
+            text(x + 2, y, w - 4, b, SEL);
+        } else {
+            text(x + 2, y, w - 4, b, WHITE);
         }
-        text(x + 2, y, w - 4, b, a);
     }
-    if (!count) text(x + 2, 5, w - 4, "No active conditions or recent events.", GOOD);
+    if (!count) text(x + 2, 5, w - 4, "No active conditions or recent events.", WHITE);
     box(0, rows - 6, cols, 4, " ALERT DETAIL ", 0);
-    if (alert_row(alert_sel, b, sizeof(b), detail, sizeof(detail))) {
+    if (!focus && alert_row(alert_sel, b, sizeof(b), detail, sizeof(detail))) {
         text(2, rows - 5, cols - 4, detail, WHITE);
-        text(2, rows - 4, cols - 4, b, CYAN);
+        text(2, rows - 4, cols - 4, b, WHITE);
+    } else if (count) {
+        text(2, rows - 5, cols - 4, "Use arrow keys in Alerts to select an entry.", CYAN);
     }
     if (!demo && !mqtt_ready)
         text(2, rows - 4, cols - 4, "Offline: conditions may be stale.", WARN);
@@ -324,7 +330,7 @@ static void draw(void)
     }
     if (domain == NAV_ALERTS) alert_mark_seen();
     fill(0, 0, cols, ' ', BAR);
-    text(1, 0, cols - 2, "H O M E  /  0.7.3     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
+    text(1, 0, cols - 2, "H O M E  /  0.7.5     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
     if (domain == NAV_ALERTS)
         sprintf(b, "%s:%u  |  %s  |  %d entities%s", cfg.host, cfg.port,
                 demo ? "DEMO" : mqtt_error, nent, overflow ? " [LIMIT]" : "");
@@ -401,13 +407,16 @@ static void draw(void)
     for (i = 0; i < page() && top + i < nview; i++) {
         e = view[top + i];
         y = 4 + i;
-        a = top + i == sel ? (focus ? INACTIVE_SEL : SEL) : NORMAL;
-        fill(x + 1, y, w - 2, ' ', a);
+        /* The inactive pane has no row highlight. Keep the selection
+         * index so focus can return to the same entity. */
+        a = !focus && top + i == sel ? SEL : NORMAL;
+        if (a == SEL)
+            fill(x + 1, y, w - 2, ' ', a);
         if (e->hidden)
-            put(x + 1, y, '*', a);
+            put(dx + nw - 1, y, '*', a);
         text(dx, y, nw - 1, model_name(e), a);
         state_attr = a;
-        if (top + i != sel) {
+        if (a != SEL) {
             if (!strcmp(e->state, "unavailable"))
                 state_attr = BAD;
             else if (!strcmp(e->state, "on") || !strcmp(e->state, "locked"))
@@ -639,12 +648,17 @@ static void key(int k)
     if (k == K_F8) {
         domain = domain == NAV_ALERTS ? NAV_ALL : NAV_ALERTS;
         focus = 0;
+        alert_sel = -1;
+        alert_top = 0;
         reset_view();
         return;
     }
     if (domain == NAV_ALERTS && (k == '\r' || k == '\n')) {
         if (focus) focus = 0;
-        else alert_ack(alert_sel);
+        else if (alert_sel >= 0) {
+            alert_ack(alert_sel);
+            alert_sel = -1;
+        }
         return;
     }
     if (domain != NAV_ALERTS && (k == K_F7 || k == '\r' || k == '\n')) {
@@ -662,11 +676,13 @@ static void key(int k)
     }
     if (k == 27) {
         query[0] = 0;
+        alert_sel = -1;
         reset_view();
         return;
     }
     if (k == '\t' || k == K_LEFT || k == K_RIGHT) {
         focus = k == K_LEFT ? 1 : k == K_RIGHT ? 0 : !focus;
+        if (domain == NAV_ALERTS && focus) alert_sel = -1;
         return;
     }
     if (focus && (k == K_UP || k == K_DOWN || k == 'j' || k == 'k' ||
@@ -683,17 +699,28 @@ static void key(int k)
         } else {
             domain = (domain + (k == K_UP || k == 'k' ? nav_count() - 1 : 1)) % nav_count();
         }
+        alert_sel = -1;
+        alert_top = 0;
         reset_view();
         return;
     }
     if (domain == NAV_ALERTS && k != 'r') {
-        if (k == K_UP || k == 'k') alert_sel--;
-        else if (k == K_DOWN || k == 'j') alert_sel++;
-        else if (k == K_PGUP) alert_sel -= page();
-        else if (k == K_PGDN) alert_sel += page();
-        else if (k == K_HOME) alert_sel = 0;
-        else if (k == K_END) alert_sel = alert_rows() - 1;
-        else if (k == K_F9) alert_ack_all();
+        int count = alert_rows();
+        if (k == K_F9) {
+            alert_ack_all();
+            alert_sel = -1;
+        } else if (count && (k == K_UP || k == 'k' || k == K_DOWN || k == 'j' ||
+                   k == K_PGUP || k == K_PGDN || k == K_HOME || k == K_END)) {
+            if (k == K_HOME) alert_sel = 0;
+            else if (k == K_END) alert_sel = count - 1;
+            else if (alert_sel < 0) alert_sel = alert_top;
+            else if (k == K_UP || k == 'k') alert_sel--;
+            else if (k == K_DOWN || k == 'j') alert_sel++;
+            else if (k == K_PGUP) alert_sel -= page();
+            else if (k == K_PGDN) alert_sel += page();
+            if (alert_sel < 0) alert_sel = 0;
+            if (alert_sel >= count) alert_sel = count - 1;
+        }
         return;
     }
     if (k == K_UP || k == 'k') {
@@ -798,9 +825,9 @@ int main(int argc, char **argv)
             hidpath = argv[++i];
         else {
 #ifdef HOME_DOS
-            printf("HOME 0.7.3: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
+            printf("HOME 0.7.5: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
 #else
-            printf("HOME 0.7.3: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
+            printf("HOME 0.7.5: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
 #endif
             return strcmp(argv[i], "--help") != 0;
         }

@@ -92,7 +92,9 @@ def broker():
 th=threading.Thread(target=broker,daemon=True);th.start()
 with tempfile.TemporaryDirectory() as d:
     conf=os.path.join(d,'.home.cfg');open(conf,'w').write('127.0.0.1\n%d\n\n\nstrip DA_WM_TP1_21_COMMON\n'%server.getsockname()[1]);m,p=spawn([],80,24,cwd=d,env=dict(os.environ,HOME=d))
-    out=capture(m,1);assert b'Kitchen light' in out and b'LIVE' in out and b'DA WM TP1' not in out
+    capture(m,1)
+    fcntl.ioctl(m,termios.TIOCSWINSZ,struct.pack('HHHH',24,81,0,0))
+    out=capture(m,.3);assert b'Kitchen light' in out and b'LIVE' in out and b'DA WM TP1' not in out
     os.write(m,b' ');capture(m,1)
     os.write(m,b'\x1b[18~');out=capture(m,.3);assert b'LEVEL CONTROL' in out
     os.write(m,b'\x1b[F');capture(m,.2)
@@ -110,6 +112,21 @@ def snapshot(m,cols=132,rows=43):
 def press(m,keys):
     os.write(m,keys)
     return capture(m,.25)
+# Entity selection uses the inverse bar only while the right pane is focused.
+m,p=spawn(['--demo','--charset=vt100'],80,24)
+out=capture(m,.4)
+assert b'\x1b[0;1;37;46m\x1b(B Back door battery' in out
+assert b'\x1b[0;1;31;46m\x1b(0~\x1b(B 14%' in out
+press(m,b'\t')
+out=snapshot(m,81,24)
+assert b'\x1b[0;22;37;44m\x1b(B Back door battery' in out
+assert b'\x1b[0;1;31;44m\x1b(0~\x1b(B 14%' in out
+press(m,b'\t')
+out=snapshot(m,82,24)
+assert b'\x1b[0;1;37;46m\x1b(B Back door battery' in out
+done(m,p)
+print('right-pane focus-only entity selection and battery colours: OK')
+
 server=socket.socket();server.bind(('127.0.0.1',0));server.listen();server.settimeout(5)
 errors=[]; received=[]
 def silent_broker():
@@ -341,6 +358,16 @@ with tempfile.TemporaryDirectory() as d:
     out = snapshot(m,132,43)
     assert b'2 active / 0 events' in out and b'Low battery' in out
     assert b'Garage door open' in out and b'Washer finished' not in out
+    assert b'Use arrow keys in Alerts to select an entry.' in out
+    assert b'\x1b[0;1;37;46m\x1b(B WARN' not in out
+    assert b'\x1b[0;1;37;44m' in out
+    press(m,b'\x1b[B')
+    out = snapshot(m,131,43)
+    assert b'\x1b[0;1;37;46m\x1b(B WARN' in out and b'Use arrow keys in Alerts' not in out
+    press(m,b'\t')
+    out = snapshot(m,132,43)
+    assert b'\x1b[0;1;37;46m\x1b(B WARN' not in out and b'Use arrow keys in Alerts' in out
+    press(m,b'\t')
     press(m,b'\x1b[19~')  # leave Alerts; active conditions remain, now white
     out = snapshot(m,131,43)
     assert b'\x1b[0;1;37;44m\x1b(B Alerts (2)' in out
@@ -354,8 +381,10 @@ with tempfile.TemporaryDirectory() as d:
     press(m,b'\x1b[19~')
     out = snapshot(m,131,43)
     assert b'2 active / 1 events' in out and b'Washer finished' in out
+    press(m,b'\r') # no selection: do not acknowledge anything
+    out = snapshot(m,132,43); assert b'2 active / 1 events' in out
     press(m,b'\x1b[F'); press(m,b'\r') # acknowledge event only
-    out = snapshot(m,132,43); assert b'2 active / 0 events' in out
+    out = snapshot(m,130,43); assert b'2 active / 0 events' in out
     send_state(s,battery,'80',False); send_state(s,garage,'closed',False)
     send_state(s,washer,'on',False); send_state(s,washer,'off',False)
     capture(m,.3)

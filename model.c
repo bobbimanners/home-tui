@@ -544,6 +544,11 @@ static void update_display_name(Entity *e)
 
 static int numeric(const char *s, double *v);
 
+static int valid_brightness(const char *s, double *v)
+{
+    return numeric(s, v) && *v >= 0 && *v <= 255;
+}
+
 void model_message(const char *topic, const char *value)
 {
     model_message_live(topic, value, 1);
@@ -613,6 +618,9 @@ void model_message_live(const char *topic, const char *value, int retained)
     } else if (!strcmp(c, "state")) {
         alert_transition(e, value, retained);
         copystr(e->state, VAL, value);
+        if (prefix(e->key, "light/") && !strcmp(value, "on") &&
+            !valid_brightness(e->now, &value_num))
+            e->brightness_known = 0;
         e->seen = *value != 0;
         e->alert_baseline = e->seen;
         alert_changed();
@@ -620,16 +628,53 @@ void model_message_live(const char *topic, const char *value, int retained)
         attr_string(e->name, value);
         update_display_name(e);
         alert_changed();
-    } else if (!strcmp(c, "current_temperature") || !strcmp(c, "brightness") || (!strcmp(c, "temperature") && prefix(key, "weather/")))
+    } else if (!strcmp(c, "brightness") && prefix(key, "light/")) {
+        copystr(e->now, VAL, value);
+        if (valid_brightness(value, &value_num))
+            e->brightness_known = 1;
+        else if (!strcmp(e->state, "on"))
+            e->brightness_known = 0;
+    } else if (!strcmp(c, "current_temperature") || (!strcmp(c, "temperature") && prefix(key, "weather/")))
         copystr(e->now, VAL, value);
     else if (!strcmp(c, "temperature"))
         copystr(e->target, VAL, value);
     else copystr(e->modes, VAL, value);
 }
 
+/* Match complete HA colour-mode tokens, not substrings such as rgb_unknown.
+ * Handles JSON arrays, Python-style lists and plain token strings. */
+static int brightness_mode(const char *s)
+{
+    static const char *modes[] = { "brightness", "color_temp", "hs", "xy",
+                                   "rgb", "rgbw", "rgbww", "white" };
+    const char *start;
+    size_t n;
+    unsigned i;
+    int found = 0;
+    while (*s) {
+        while (*s && !isalnum((unsigned char)*s) && *s != '_') s++;
+        start = s;
+        while (isalnum((unsigned char)*s) || *s == '_') s++;
+        n = (size_t)(s - start);
+        if (n == 5 && !strncmp(start, "onoff", n)) return 0;
+        for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++)
+            if (strlen(modes[i]) == n && !strncmp(start, modes[i], n))
+                found = 1;
+    }
+    return found;
+}
+
+/* An off light has no current brightness by definition. Do not infer
+ * dimming from the artificial 0% alone: require real brightness telemetry
+ * plus a supported colour mode. An on light needs a valid current value. */
 static int dimmable(const Entity *e)
 {
-    return prefix(e->key, "light/") && (contains(e->modes, "brightness") || contains(e->modes, "color_temp") || contains(e->modes, "rgb") || contains(e->modes, "\"hs\"") || contains(e->modes, "\"xy\"") || contains(e->modes, "\"white\""));
+    double value;
+    if (!prefix(e->key, "light/") || !brightness_mode(e->modes) ||
+        !e->brightness_known)
+        return 0;
+    if (!strcmp(e->state, "off")) return 1;
+    return !strcmp(e->state, "on") && valid_brightness(e->now, &value);
 }
 
 int model_control(const Entity *e)
