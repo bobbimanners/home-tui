@@ -26,6 +26,22 @@ static double level_draft;
 static int level_changed;
 static unsigned long status_since;
 #define STATUS_SECONDS 5
+#define RX_SECONDS 2
+#define RX_WIDTH 6
+static unsigned long rx_since;
+static int rx_active, rx_phase = 3;
+
+/* One step per nonempty polling batch, not per packet: large bursts
+ * cannot wrap the spinner back to its previous frame. */
+static unsigned char rx_glyph(void)
+{
+    return rx_active ? (unsigned char)"|/-\\"[rx_phase] : '.';
+}
+
+static unsigned char rx_attr(void)
+{
+    return rx_active ? 0x3a : BAR; /* bright green on cyan, dark idle */
+}
 static void put(int x, int y, unsigned char ch, unsigned char attr)
 {
     if (x >= 0 && y >= 0 && x < cols && y < rows) {
@@ -331,6 +347,7 @@ static void draw_alerts(int x, int w)
 static void draw(void)
 {
     int x, y, i, left, w, sw, nw, aw, tw, dx, first, percent, gw;
+    int rx_width = demo ? 0 : RX_WIDTH;
     double battery;
     char b[400];
     Entity *e;
@@ -345,7 +362,7 @@ static void draw(void)
     }
     if (domain == NAV_ALERTS && (cols >= 60 || !focus)) alert_mark_seen();
     fill(0, 0, cols, ' ', BAR);
-    text(1, 0, cols - 2, cols < 60 ? "H O M E  /  0.8.1" : "H O M E  /  0.8.1     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
+    text(1, 0, cols - rx_width - (demo ? 2 : 1), cols < 60 ? "H O M E  /  0.8.2" : "H O M E  /  0.8.2     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
     if (domain == NAV_ALERTS)
         sprintf(b, "%s:%u  |  %s  |  %d entities%s", cfg.host, cfg.port,
                 demo ? "DEMO" : mqtt_error, nent, overflow ? " [LIMIT]" : "");
@@ -357,13 +374,17 @@ static void draw(void)
     sprintf(b, "ALERTS %lu/%d", alert_active_count(), alert_event_count());
     i = (int)strlen(b);
     if (cols >= 80) {
-        fill(cols - i - 2, 0, i + 1, ' ', BAR);
-        text(cols - i - 1, 0, i, b,
+        fill(cols - rx_width - i - 2, 0, i + 1, ' ', BAR);
+        text(cols - rx_width - i - 1, 0, i, b,
              alert_unread() ? 0x3c : BAR);
     } else {
         fill(cols - i - 1, 1, i + 1, ' ', NORMAL);
         text(cols - i - 1, 1, i, b,
              alert_unread() ? BAD : WHITE);
+    }
+    if (!demo) {
+        text(cols - 5, 0, 3, "RX ", BAR);
+        put(cols - 2, 0, rx_glyph(), rx_attr());
     }
     left = cols / 5;
     if (left < 17)
@@ -858,10 +879,22 @@ static int refresh(void)
     static int last_ready = -1;
     static const char *last_error;
     unsigned changes;
+    int rx_changed = 0, messages;
     int resized = term_size();
     if (resized < 0) return -1;
     if (resized) screen_dirty = 1;
-    if (!demo) mqtt_poll();
+    if (!demo) {
+        messages = mqtt_poll();
+        if (messages > 0 && mqtt_ready) {
+            rx_phase = (rx_phase + 1) & 3;
+            rx_active = rx_changed = 1;
+            rx_since = net_seconds();
+        } else if (rx_active && (!mqtt_ready ||
+                   net_seconds() - rx_since >= RX_SECONDS)) {
+            rx_active = 0;
+            rx_changed = 1;
+        }
+    }
     if (last_ready != mqtt_ready || last_error != mqtt_error) {
         last_ready = mqtt_ready;
         last_error = mqtt_error;
@@ -882,6 +915,9 @@ static int refresh(void)
         draw();
         term_draw();
         screen_dirty = 0;
+    } else if (rx_changed && cols >= 32 && rows >= 16) {
+        put(cols - 2, 0, rx_glyph(), rx_attr());
+        term_draw_cell(cols - 2, 0);
     }
     return 0;
 }
@@ -906,9 +942,9 @@ int main(int argc, char **argv)
             hidpath = argv[++i];
         else {
 #ifdef HOME_DOS
-            printf("HOME 0.8.1: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
+            printf("HOME 0.8.2: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
 #else
-            printf("HOME 0.8.1: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
+            printf("HOME 0.8.2: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
 #endif
             return strcmp(argv[i], "--help") != 0;
         }

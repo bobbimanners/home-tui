@@ -158,9 +158,12 @@ int term_size(void);
 void term_close(void);
 int term_key(int);
 void term_draw(void);
+/* Update one ASCII cell in the current framebuffer and backend shadow. */
+void term_draw_cell(int, int);
 int term_quit(void);
 /* MQTT session. */
 int mqtt_open(void);
+/* Number of complete PUBLISH messages delivered, or -1 on failure. */
 int mqtt_poll(void);
 int mqtt_publish(const char *, const char *);
 void mqtt_close(void);

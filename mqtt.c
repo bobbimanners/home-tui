@@ -149,7 +149,7 @@ static int dispatch(void)
         memcpy(value, body + 2 + n, len);
         value[len] = 0;
         model_message_live(topic, value, (header & 1) != 0);
-        return 0;
+        return 1; /* A complete PUBLISH was delivered to the model. */
     }
     return fail("Unexpected MQTT packet");
 }
@@ -188,7 +188,7 @@ static int feed(unsigned char c)
 
 int mqtt_poll(void)
 {
-    int n, i, loops;
+    int n, i, loops, r, messages = 0;
     unsigned long now;
     if (!stage)
         return 0;
@@ -198,9 +198,11 @@ int mqtt_poll(void)
             return fail("Broker disconnected (R retries)");
         if (!n)
             break;
-        for (i = 0; i < n; i++)
-            if (feed(rx[i]) < 0)
-                return -1;
+        for (i = 0; i < n; i++) {
+            r = feed(rx[i]);
+            if (r < 0) return -1;
+            messages += r;
+        }
     }
     now = net_seconds();
     if (stage < 3 && now - started > 10)
@@ -213,7 +215,7 @@ int mqtt_poll(void)
         ping = 1;
         last_ping = now;
     }
-    return 0;
+    return messages;
 }
 
 int mqtt_publish(const char *topic, const char *value)

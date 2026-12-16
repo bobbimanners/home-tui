@@ -377,3 +377,24 @@ void term_draw(void)
         memcpy(old, screen, (size_t)cols * rows * sizeof(Cell));
     fflush(stdout);
 }
+
+/* Activity-only updates need neither a full framebuffer comparison nor
+ * a copy. Keep the shadow synchronized for the next normal redraw. */
+void term_draw_cell(int x, int y)
+{
+    int i;
+    if (x < 0 || x >= cols || y < 0 || y >= rows) return;
+    if (!old || oldcols != cols || oldrows != rows) {
+        term_draw();
+        return;
+    }
+    i = y * cols + x;
+    if (screen[i].ch == old[i].ch && screen[i].attr == old[i].attr)
+        return;
+    printf("\033[%d;%dH", y + 1, x + 1);
+    colour(screen[i].attr);
+    glyph(screen[i].ch);
+    graphic_set(0);
+    old[i] = screen[i];
+    fflush(stdout);
+}
