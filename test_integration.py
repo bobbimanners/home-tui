@@ -46,6 +46,27 @@ for c,r in [(80,24),(80,50),(132,43),(60,16)]:
     done(m,p)
 print('terminal sizes and live resize: OK')
 
+# Compact screens, controls and resizing across the layout threshold.
+for c,r in [(32,16),(40,25),(50,27),(59,24)]:
+    m,p=spawn(['--demo','--charset=ascii'],c,r)
+    out=capture(m,.25)
+    assert b'ENTITIES' in out and b'DEVICE' in out and b'SCREENS' not in out
+    assert b'32x16 minimum' not in out and b'ACTION' not in out
+    os.write(m,b'\t'); out=capture(m,.25); assert b'SCREENS' in out
+    os.write(m,b'k'); capture(m,.2)
+    os.write(m,b'\r'); out=capture(m,.25); assert b'ALERT DETAIL' in out
+    os.write(m,b'v'); capture(m,.25)
+    os.write(m,b'/Kitchen\r'); capture(m,.25)
+    os.write(m,b'\r'); out=capture(m,.25); assert b'LEVEL CONTROL' in out
+    os.write(m,b'+'); capture(m,.2)
+    os.write(m,b'\x1b'); capture(m,.2)
+    fcntl.ioctl(m,termios.TIOCSWINSZ,struct.pack('HHHH',24,80,0,0))
+    out=capture(m,.25); assert b'SCREENS' in out and b'ACTION' in out
+    fcntl.ioctl(m,termios.TIOCSWINSZ,struct.pack('HHHH',r,c,0,0))
+    out=capture(m,.25); assert b'ENTITIES' in out and b'SCREENS' not in out
+    done(m,p)
+print('compact navigation, alerts, level dialog and threshold resize: OK')
+
 # Force locale and explicit modes; check the actual terminal output bytes.
 for args,locale,expected in [
     (['--charset=vt100'],'C.UTF-8','vt100'),

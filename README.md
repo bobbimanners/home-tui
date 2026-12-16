@@ -1,4 +1,4 @@
-# HOME 0.7.6 — Domestic Telemetry System
+# HOME 0.8.0 — Domestic Telemetry System
 
 A cassette-futurist MQTT home automation console for Linux, designed for a
 future MS-DOS port. Inspired by Zapple-II HOME.COM 0.5. No Home Assistant API,
@@ -212,7 +212,11 @@ The same logical character/attribute screen can be rendered on Linux or DOS.
 The layout uses the backend-reported dimensions, not fixed 80-column constants.
 The Linux backend follows terminal resizing; 80x24, 80x25, 80x43/50 and 132-column
 modes use the same layout. At >=100 columns an extra Now/Target column appears;
-the scrolling sidebar stays visible even at the 60x16 minimum.
+the scrolling sidebar stays visible at widths of 60 columns or more.
+At 32–59 columns HOME uses a full-width entity list or screen picker,
+with Tab/left/right switching panes and Enter opening the selected screen.
+The ACTION column is omitted in compact mode; detail gauges and level
+controls remain available. The shared minimum is 32x16.
 Linux caps the framebuffer at 240x120 for 16-bit-friendly allocation. PC-style
 blue panels, cyan highlights and CP437 line art (mapped to UTF-8, VT100 or ASCII on Linux).
 Non-ASCII entity text is currently replaced with `?` rather than pretending to
@@ -232,8 +236,8 @@ support a complete Unicode-to-DOS conversion.
 | F6 / S | Save hidden list |
 | Space | Toggle light or switch |
 | F7 / Enter | Open level control for supported entity |
-| F8 | Open Alerts / return to All Entities |
-| F9 / Enter (Alerts) | Acknowledge all / selected event |
+| F8 / V | Open Alerts / return to All Entities |
+| F9 / A / Enter (Alerts) | Acknowledge all / selected event |
 | + / - | Adjust dimmable light, Nest setpoint, select or number |
 | L / O | Lock / unlock (unlock asks Y confirmation) |
 | R | Reconnect and rediscover (clears old states) |
@@ -344,7 +348,9 @@ suite. No DOS build has been attempted yet.
 `make test` runs command/model checks and a loopback fake MQTT broker test.
 Tests also cover level bounds, absolute command generation, cancel/apply against a fake broker, named screens, global exclusions, friendly-name matching, default config path, malformed configs, active-pane colours and narrow-screen navigation.
 Pseudo-terminal tests verify the three charset modes, locale selection, and
-ASCII restoration, and exercise 80x24, 80x50, 132x43, 60x16 and resizing to 132x44.
+ASCII restoration, and exercise 80x24, 80x50, 132x43, 60x16 and resizing to 132x44. Compact PTY tests cover
+32x16, 40x25, 50x27 and 59x24, screen navigation, Alerts, level dialogs
+and resizing across the 60-column threshold.
 The broker test verifies CONNECT, SUBSCRIBE, fragmented retained discovery,
 non-retained PUBLISH and DISCONNECT. This is not a real-broker or HA end-to-end
 test. Use `--demo` for a visual smoke test before connecting to your broker.
