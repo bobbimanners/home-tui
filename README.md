@@ -1,4 +1,4 @@
-# HOME 0.8.0 — Domestic Telemetry System
+# HOME 0.8.1 — Domestic Telemetry System
 
 A cassette-futurist MQTT home automation console for Linux, designed for a
 future MS-DOS port. Inspired by Zapple-II HOME.COM 0.5. No Home Assistant API,
@@ -17,6 +17,20 @@ backends. Python 3 is used only for the integration test.
 
 A C compiler and make are sufficient on Linux. `make test` additionally needs
 Python 3. Use an ANSI-compatible terminal (Linux console, xterm or SSH).
+
+### CPU use on slower machines (0.8.1)
+
+The 80 ms input/MQTT polling interval is unchanged. Idle polling no longer
+rebuilds the entity list or composes/diffs the framebuffer. Discovery, changes
+in entity names or visibility, and filter changes invalidate the sorted list;
+ordinary state and attribute changes only invalidate the display. Unchanged
+MQTT values do neither. Keyboard input, terminal resizing, connection status
+and status-message expiration independently invalidate the display. Alert
+conditions retain their existing dirty flag and are refreshed on state or name
+changes. MQTT keepalives and timeout processing continue on every poll.
+
+`make test` includes a deterministic invalidation test that counts redraws
+and sorts across idle polling, duplicate telemetry and UI changes.
 
 ### Terminal character sets
 

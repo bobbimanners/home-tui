@@ -9,6 +9,27 @@ Entity *ents[MAXENT];
 int nent, overflow;
 static char *hidden[MAXENT];
 static int nhidden;
+static unsigned changes;
+
+unsigned model_take_changes(void)
+{
+    unsigned pending = changes;
+    changes = 0;
+    return pending;
+}
+
+/* Compare the stored representation, not the unbounded input. */
+static int update_value(char *dst, const char *src)
+{
+    size_t n;
+    if (!strncmp(dst, src, VAL - 1)) return 0;
+    n = strlen(src);
+    if (n >= VAL) n = VAL - 1;
+    memcpy(dst, src, n);
+    dst[n] = 0;
+    changes |= MODEL_DISPLAY;
+    return 1;
+}
 void copystr(char *d, size_t n, const char *s)
 {
     if (n) {
@@ -368,6 +389,7 @@ int hidden_toggle(Entity *e)
     } else if (hid_add(e->key))
         e->hidden = 1;
     else return 0;
+    changes |= MODEL_LIST | MODEL_DISPLAY;
     return 1;
 }
 
@@ -379,6 +401,7 @@ void model_clear(void)
         free(ents[i]);
     }
     nent = overflow = 0;
+    changes |= MODEL_LIST | MODEL_DISPLAY;
     alert_changed();
 }
 
@@ -555,8 +578,9 @@ void model_message_live(const char *topic, const char *value, int retained)
     char key[KEYLEN + 1];
     size_t n;
     Entity *e;
-    int i, range_attr = 0;
-    double value_num;
+    int i, range_attr = 0, valid, was_valid;
+    double value_num, *field;
+    char name[VAL];
     if (!prefix(topic, "house/"))
         return;
     a = topic + 6;
@@ -589,42 +613,59 @@ void model_message_live(const char *topic, const char *value, int retained)
             break;
     if (i == nent) {
         if (nent == MAXENT) {
+            if (!overflow) changes |= MODEL_DISPLAY;
             overflow = 1;
             return;
         }
         e = calloc(1, sizeof(*e));
         if (!e) {
+            if (!overflow) changes |= MODEL_DISPLAY;
             overflow = 1;
             return;
         }
         strcpy(e->key, key);
         e->hidden = hid_index(key) >= 0;
         ents[nent++] = e;
+        changes |= MODEL_LIST | MODEL_DISPLAY;
         update_display_name(e);
     } else e = ents[i];
     if (range_attr) {
-        e->range_flags &= ~(unsigned)range_attr;
-        if (numeric(value, &value_num) && (range_attr != 4 || value_num > 0)) {
-            e->range_flags |= (unsigned)range_attr;
-            if (range_attr == 1) e->minimum = value_num;
-            else if (range_attr == 2) e->maximum = value_num;
-            else e->increment = value_num;
+        field = range_attr == 1 ? &e->minimum :
+                range_attr == 2 ? &e->maximum : &e->increment;
+        was_valid = (e->range_flags & (unsigned)range_attr) != 0;
+        valid = numeric(value, &value_num) && (range_attr != 4 || value_num > 0);
+        if (valid != was_valid || (valid && *field != value_num)) {
+            changes |= MODEL_DISPLAY;
+            if (valid) {
+                e->range_flags |= (unsigned)range_attr;
+                *field = value_num;
+            } else e->range_flags &= ~(unsigned)range_attr;
         }
     } else if (!strcmp(c, "state")) {
-        alert_transition(e, value, retained);
-        copystr(e->state, VAL, value);
-        e->seen = *value != 0;
+        if (strncmp(e->state, value, VAL - 1)) {
+            alert_transition(e, value, retained);
+            update_value(e->state, value);
+            alert_changed();
+        }
+        if (e->seen != (*value != 0)) {
+            e->seen = *value != 0;
+            changes |= MODEL_LIST | MODEL_DISPLAY;
+            alert_changed();
+        }
+        /* Even a duplicate establishes the baseline after reconnect. */
         e->alert_baseline = e->seen;
-        alert_changed();
     } else if (!strcmp(c, "friendly_name")) {
-        attr_string(e->name, value);
-        update_display_name(e);
-        alert_changed();
+        attr_string(name, value);
+        if (update_value(e->name, name)) {
+            update_display_name(e);
+            changes |= MODEL_LIST;
+            alert_changed();
+        }
     } else if (!strcmp(c, "current_temperature") || !strcmp(c, "brightness") || (!strcmp(c, "temperature") && prefix(key, "weather/")))
-        copystr(e->now, VAL, value);
+        update_value(e->now, value);
     else if (!strcmp(c, "temperature"))
-        copystr(e->target, VAL, value);
-    else copystr(e->modes, VAL, value);
+        update_value(e->target, value);
+    else update_value(e->modes, value);
 }
 
 static int dimmable(const Entity *e)

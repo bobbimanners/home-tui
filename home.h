@@ -111,6 +111,10 @@ int model_screen_match(const Entity *, int);
 void hidden_load(const char *);
 int hidden_save(const char *);
 int hidden_toggle(Entity *);
+/* Coalesced invalidation flags; reading them consumes pending changes. */
+#define MODEL_DISPLAY 1u
+#define MODEL_LIST 2u
+unsigned model_take_changes(void);
 void model_clear(void);
 void model_message(const char *, const char *);
 void model_message_live(const char *, const char *, int);

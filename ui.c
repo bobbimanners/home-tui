@@ -15,6 +15,7 @@ static const char *domains[] = {
 static int domain = NAV_ALL;
 static int controls, showhidden, focus, editing, dirty, demo, help;
 static int top, sel, nview, confirm, navtop;
+static int list_dirty = 1, screen_dirty = 1;
 static int alert_sel = -1, alert_top;
 static Entity *view[MAXENT];
 static char query[VAL], status[320], confirmkey[KEYLEN + 1];
@@ -155,6 +156,11 @@ static void rebuild(void)
         sel = nview - 1;
     if (sel < 0)
         sel = 0;
+}
+
+/* Selection and terminal height can change without changing the list. */
+static void adjust_view(void)
+{
     if (top > sel)
         top = sel;
     if (sel >= top + page())
@@ -171,8 +177,10 @@ static void say(const char *s)
 
 static void expire_status(void)
 {
-    if (*status && net_seconds() - status_since >= STATUS_SECONDS)
+    if (*status && net_seconds() - status_since >= STATUS_SECONDS) {
         status[0] = 0;
+        screen_dirty = 1;
+    }
 }
 
 /* Deliberate filter changes start at the first matching entity. Background
@@ -180,6 +188,7 @@ static void expire_status(void)
 static void reset_view(void)
 {
     nview = sel = top = 0;
+    list_dirty = 1;
 }
 
 /* Solid inverse-video spaces. Preserve foreground intensity when moving
@@ -336,7 +345,7 @@ static void draw(void)
     }
     if (domain == NAV_ALERTS && (cols >= 60 || !focus)) alert_mark_seen();
     fill(0, 0, cols, ' ', BAR);
-    text(1, 0, cols - 2, cols < 60 ? "H O M E  /  0.8.0" : "H O M E  /  0.8.0     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
+    text(1, 0, cols - 2, cols < 60 ? "H O M E  /  0.8.1" : "H O M E  /  0.8.1     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
     if (domain == NAV_ALERTS)
         sprintf(b, "%s:%u  |  %s  |  %d entities%s", cfg.host, cfg.port,
                 demo ? "DEMO" : mqtt_error, nent, overflow ? " [LIMIT]" : "");
@@ -631,6 +640,7 @@ static void key(int k)
     Level l;
     if (!k)
         return;
+    screen_dirty = 1;
     status[0] = 0;
     if (level_entity) {
         level_key(k);
@@ -788,12 +798,13 @@ static void key(int k)
         }
     } else if (k == K_F5 || k == 'a') {
         showhidden = !showhidden;
+        list_dirty = 1;
         say(showhidden ? "Showing hidden entities (* marks hidden)." : "Hidden entities excluded.");
     } else if (k == K_F6 || k == 's')
         save();
     else if (k == 'r' && !demo) {
         mqtt_close();
-        nview = sel = top = 0;
+        reset_view();
         model_clear();
         mqtt_open();
         say("");
@@ -840,6 +851,41 @@ static void samples(void)
     model_message_live("house/binary_sensor/samsung_washer_running/state", "off", 0);
 }
 
+/* Consume model invalidations once per batch of MQTT packets.  The
+ * connection header, resize and status timer are independent of the model. */
+static int refresh(void)
+{
+    static int last_ready = -1;
+    static const char *last_error;
+    unsigned changes;
+    int resized = term_size();
+    if (resized < 0) return -1;
+    if (resized) screen_dirty = 1;
+    if (!demo) mqtt_poll();
+    if (last_ready != mqtt_ready || last_error != mqtt_error) {
+        last_ready = mqtt_ready;
+        last_error = mqtt_error;
+        screen_dirty = 1;
+    }
+    expire_status();
+    alert_refresh(); /* Already internally guarded by its own dirty flag. */
+    changes = model_take_changes();
+    if (changes & MODEL_LIST) list_dirty = 1;
+    if (changes & MODEL_DISPLAY) screen_dirty = 1;
+    if (list_dirty) {
+        rebuild();
+        list_dirty = 0;
+        screen_dirty = 1;
+    }
+    if (screen_dirty) {
+        adjust_view();
+        draw();
+        term_draw();
+        screen_dirty = 0;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int i, k;
@@ -860,9 +906,9 @@ int main(int argc, char **argv)
             hidpath = argv[++i];
         else {
 #ifdef HOME_DOS
-            printf("HOME 0.8.0: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
+            printf("HOME 0.8.1: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
 #else
-            printf("HOME 0.8.0: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
+            printf("HOME 0.8.1: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
 #endif
             return strcmp(argv[i], "--help") != 0;
         }
@@ -895,17 +941,10 @@ int main(int argc, char **argv)
     if (!demo)
         mqtt_open();
     while (!quit && !term_quit()) {
-        if (term_size() < 0) {
+        if (refresh() < 0) {
             say("Out of screen memory");
             break;
         }
-        if (!demo)
-            mqtt_poll();
-        expire_status();
-        alert_refresh();
-        rebuild();
-        draw();
-        term_draw();
         k = term_key(80);
         key(k);
     }

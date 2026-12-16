@@ -7,10 +7,12 @@ home: $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 $(OBJS): home.h
 clean:
-	rm -f home $(OBJS) test_model test_alerts
+	rm -f home $(OBJS) test_model test_alerts test_ui
 test: home
 	$(CC) $(CFLAGS) -o test_model test_model.c model.c alerts.c
 	./test_model
 	$(CC) $(CFLAGS) -o test_alerts test_alerts.c model.c alerts.c
 	./test_alerts
+	$(CC) $(CFLAGS) -o test_ui test_ui.c model.c alerts.c
+	./test_ui
 	python3 test_integration.py

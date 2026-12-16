@@ -15,6 +15,32 @@ int main(void)
 {
     char t[320], p[VAL];
     Level l;
+    /* Invalidations follow changes to stored values, not packet arrival. */
+    assert(model_take_changes() == 0);
+    model_message("house/number/test/state", "1");
+    assert(model_take_changes() == (MODEL_LIST | MODEL_DISPLAY));
+    model_message("house/number/test/state", "1");
+    assert(model_take_changes() == 0);
+    model_message("house/number/test/state", "2");
+    assert(model_take_changes() == MODEL_DISPLAY);
+    model_message("house/number/test/friendly_name", "\"Test\"");
+    assert(model_take_changes() == (MODEL_LIST | MODEL_DISPLAY));
+    model_message("house/number/test/friendly_name", "Test");
+    assert(model_take_changes() == 0);
+    model_message("house/number/test/min", "0");
+    assert(model_take_changes() == MODEL_DISPLAY);
+    model_message("house/number/test/min", "0.0");
+    assert(model_take_changes() == 0);
+    model_message("house/number/test/min", "null");
+    assert(model_take_changes() == MODEL_DISPLAY);
+    model_message("house/number/test/min", "null");
+    assert(model_take_changes() == 0);
+    model_message("house/number/test/state", "");
+    assert(model_take_changes() == (MODEL_LIST | MODEL_DISPLAY));
+    model_message("house/number/test/state", "2");
+    assert(model_take_changes() == (MODEL_LIST | MODEL_DISPLAY));
+    model_clear();
+    assert(model_take_changes() == (MODEL_LIST | MODEL_DISPLAY));
     model_message("house/light/kitchen/friendly_name", "\"Kitchen\"");
     assert(nent == 1 && !model_visible(ents[0]));
     model_message("house/light/kitchen/state", "off");
