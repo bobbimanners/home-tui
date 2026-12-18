@@ -1,4 +1,4 @@
-# HOME 0.8.2 — Domestic Telemetry System
+# HOME 0.8.3 — Domestic Telemetry System
 
 A cassette-futurist MQTT home automation console for Linux, designed for a
 future MS-DOS port. Inspired by Zapple-II HOME.COM 0.5. No Home Assistant API,
@@ -17,6 +17,37 @@ backends. Python 3 is used only for the integration test.
 
 A C compiler and make are sufficient on Linux. `make test` additionally needs
 Python 3. Use an ANSI-compatible terminal (Linux console, xterm or SSH).
+
+### Mouse (0.8.3)
+
+    ./home --mouse
+    ./home --demo --mouse
+
+Opt in to xterm-style mouse reporting when running in a compatible terminal
+emulator, locally or over SSH. Both SGR decimal-coordinate reports and the
+original X11 byte-coordinate reports are decoded, including wheel and
+button-motion events. Old terminals may omit dragging or wheel reporting;
+the classic encoding cannot address cells beyond 223. No extra libraries
+are needed. Mouse reporting is off by default; use `--no-mouse` to override
+`--mouse`. Native Linux consoles and DOS retain keyboard-only operation.
+
+- Click a screen name to open it, or an entity or alert row to select it.
+- Scroll the wheel over a pane to move its selection three rows at a time.
+- Click the ACTION label to toggle or open available device controls.
+  Lock/unlock uses the ordinary keys internally; unlocking still requires Y.
+  SELECT entities retain keyboard +/- for stepping options.
+- Click a brightness/detail gauge to open the level dialog. For absolute
+  dimmer and thermostat levels, click or drag the slider to preview a value;
+  click Enter Apply or Esc Cancel. Relative-only number levels have
+  clickable [-], [+] and [Close] controls and never publish on a drag.
+- Click the function-key bar or the ALERTS counter. In compact mode the
+  mouse footer includes Views, Find, Toggle, Level and Quit.
+- Keyboard shortcuts remain available. With mouse reporting enabled, most
+  terminal emulators use Shift+drag for ordinary text selection.
+
+Mouse reports are disabled on ordinary exit and handled termination signals.
+The terminal's own mouse support is required; HOME does not read a mouse
+device or require X11, GPM or curses.
 
 ### MQTT activity (0.8.2)
 

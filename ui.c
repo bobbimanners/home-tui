@@ -5,6 +5,15 @@
 #include <ctype.h>
 Cell *screen;
 int cols, rows;
+MouseEvent mouse;
+int mouse_enabled;
+/* Geometry from the last rendered frame, shared by mouse hit testing. */
+static int pane_left, action_x, action_w, inline_x, inline_w;
+static int detail_x, detail_w, alerts_x, alerts_y, alerts_w;
+static int slider_x, slider_y, slider_w, mouse_drag;
+typedef struct { int x, width, key; } FooterHit;
+static FooterHit footer_hits[12];
+static int footer_count;
 static const char *domains[] = {
     "All entities", "light", "switch", "lock", "climate", "sensor",
     "binary_sensor", "select", "number", "weather", "Other"
@@ -254,6 +263,9 @@ static void draw_level(void)
     if (w > 66) w = 66;
     x = (cols - w) / 2;
     y = (rows - 9) / 2;
+    slider_x = x + 2;
+    slider_y = y + 3;
+    slider_w = w - 4;
     {
         int i;
         for (i = 0; i < 9; i++) fill(x, y + i, w, ' ', NORMAL);
@@ -302,7 +314,8 @@ static void draw_level(void)
         if (level_changed) text(x + 2, y + 7, w - 4, "Preview only - not yet sent", CUSTOM);
     } else {
         text(x + 2, y + 5, w - 4, cols < 60 ? "Arrows or +/- send step" : "Left/Right or +/- sends one device step", CYAN);
-        text(x + 2, y + 6, w - 4, "Live telemetry; Enter/Esc closes", WHITE);
+        text(x + 2, y + 6, w - 4, mouse_enabled ?
+             "[-] [+] [Close]" : "Live telemetry; Enter/Esc closes", WHITE);
         text(x + 2, y + 7, w - 4, status, CUSTOM);
     }
 }
@@ -344,6 +357,64 @@ static void draw_alerts(int x, int w)
         text(2, rows - 4, cols - 4, "Offline: conditions may be stale.", WARN);
 }
 
+typedef struct { const char *label; int key; } FooterItem;
+
+static void draw_footer(void)
+{
+    static const FooterItem wide[] = {
+        {"F1 Help", K_F1}, {"F2 Find", K_F2}, {"F3 Ctl", K_F3},
+        {"F4 Hide", K_F4}, {"F5 Show", K_F5}, {"F6 Save", K_F6},
+        {"F7 Level", K_F7}, {"F8 Alerts", K_F8}, {"F10 Quit", K_F10}
+    };
+    static const FooterItem alerts[] = {
+        {"F1 Help", K_F1}, {"Enter Ack", '\r'}, {"F9 Ack all", K_F9},
+        {"F8 Back", K_F8}, {"F10 Quit", K_F10}
+    };
+    static const FooterItem narrow[] = {
+        {"Tab Views", '\t'}, {"/ Find", K_F2}, {"Enter", '\r'},
+        {"+/-", K_F7}, {"?", K_F1}, {"Q", K_F10}
+    };
+    static const FooterItem narrow_mouse[] = {
+        {"Views", '\t'}, {"Find", K_F2}, {"Toggle", ' '},
+        {"Level", K_F7}, {"Quit", K_F10}
+    };
+    static const FooterItem narrow_views[] = {
+        {"Tab/Enter Open", '\t'}, {"J/K Move", 0}, {"?", K_F1}, {"Q", K_F10}
+    };
+    static const FooterItem narrow_alerts[] = {
+        {"Tab Views", '\t'}, {"J/K Move", 0}, {"V Back", K_F8},
+        {"?", K_F1}, {"Q", K_F10}
+    };
+    const FooterItem *items;
+    int count, i, x = 1, width;
+    if (cols < 60 && focus) {
+        items = narrow_views; count = sizeof(narrow_views) / sizeof(*items);
+    } else if (cols < 60 && domain == NAV_ALERTS) {
+        items = narrow_alerts; count = sizeof(narrow_alerts) / sizeof(*items);
+    } else if (cols < 60 && mouse_enabled) {
+        items = narrow_mouse; count = sizeof(narrow_mouse) / sizeof(*items);
+    } else if (cols < 60) {
+        items = narrow; count = sizeof(narrow) / sizeof(*items);
+    } else if (domain == NAV_ALERTS) {
+        items = alerts; count = sizeof(alerts) / sizeof(*items);
+    } else {
+        items = wide; count = sizeof(wide) / sizeof(*items);
+    }
+    footer_count = 0;
+    fill(0, rows - 1, cols, ' ', BAR);
+    for (i = 0; i < count && x < cols; i++) {
+        width = (int)strlen(items[i].label);
+        text(x, rows - 1, width, items[i].label, BAR);
+        /* Do not activate a truncated label. */
+        if (items[i].key && x + width <= cols) {
+            footer_hits[footer_count].x = x;
+            footer_hits[footer_count].width = width;
+            footer_hits[footer_count++].key = items[i].key;
+        }
+        x += width + 1;
+    }
+}
+
 static void draw(void)
 {
     int x, y, i, left, w, sw, nw, aw, tw, dx, first, percent, gw;
@@ -354,6 +425,8 @@ static void draw(void)
     unsigned char a, state_attr;
     const char *message;
     Level l;
+    pane_left = action_w = inline_w = detail_w = slider_w = footer_count = 0;
+    alerts_x = -1;
     for (y = 0; y < rows; y++)
         fill(0, y, cols, ' ', NORMAL);
     if (cols < 32 || rows < 16) {
@@ -362,7 +435,7 @@ static void draw(void)
     }
     if (domain == NAV_ALERTS && (cols >= 60 || !focus)) alert_mark_seen();
     fill(0, 0, cols, ' ', BAR);
-    text(1, 0, cols - rx_width - (demo ? 2 : 1), cols < 60 ? "H O M E  /  0.8.2" : "H O M E  /  0.8.2     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
+    text(1, 0, cols - rx_width - (demo ? 2 : 1), cols < 60 ? "H O M E  /  0.8.3" : "H O M E  /  0.8.3     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
     if (domain == NAV_ALERTS)
         sprintf(b, "%s:%u  |  %s  |  %d entities%s", cfg.host, cfg.port,
                 demo ? "DEMO" : mqtt_error, nent, overflow ? " [LIMIT]" : "");
@@ -373,11 +446,14 @@ static void draw(void)
     text(1, 1, cols - 2, b, (demo || mqtt_ready) ? GOOD : WARN);
     sprintf(b, "ALERTS %lu/%d", alert_active_count(), alert_event_count());
     i = (int)strlen(b);
+    alerts_w = i;
     if (cols >= 80) {
+        alerts_x = cols - rx_width - i - 1; alerts_y = 0;
         fill(cols - rx_width - i - 2, 0, i + 1, ' ', BAR);
         text(cols - rx_width - i - 1, 0, i, b,
              alert_unread() ? 0x3c : BAR);
     } else {
+        alerts_x = cols - i - 1; alerts_y = 1;
         fill(cols - i - 1, 1, i + 1, ' ', NORMAL);
         text(cols - i - 1, 1, i, b,
              alert_unread() ? BAD : WHITE);
@@ -392,6 +468,7 @@ static void draw(void)
     if (left > 25)
         left = 25;
     if (cols < 60) left = focus ? cols : 0;
+    pane_left = left;
     x = left;
     w = cols - x;
     if (left) {
@@ -445,6 +522,10 @@ static void draw(void)
     if (sw < 12)
         sw = 12;
     nw = w - 5 - aw - tw - sw;
+    action_x = dx + nw + sw + tw;
+    action_w = aw;
+    inline_x = dx + nw + sw;
+    inline_w = tw ? tw - 2 : 0;
     text(dx, 3, nw, "DEVICE", CYAN);
     text(dx + nw, 3, sw, "STATE", CYAN);
     if (tw)
@@ -523,7 +604,9 @@ static void draw(void)
             state_attr = model_brightness(e, &percent) ?
                          brightness_colour(percent) : CYAN;
             text(2, rows - 4, cols - gw - 5, b, state_attr);
-            gauge(cols - gw - 2, rows - 4, gw, &l, l.value, state_attr);
+            detail_x = cols - gw - 2;
+            detail_w = gw;
+            gauge(detail_x, rows - 4, gw, &l, l.value, state_attr);
         } else text(2, rows - 4, cols - 4, b, CYAN);
     }
 footer:
@@ -545,14 +628,7 @@ footer:
     else
         message = status;
     text(1, rows - 2, cols - 2, message, confirm ? WARN : CYAN);
-    fill(0, rows - 1, cols, ' ', BAR);
-    if (cols < 60)
-        text(0, rows - 1, cols, focus ? " Tab/Enter Open J/K Move ? Q" :
-             domain == NAV_ALERTS ? " Tab Views J/K Move V Back ? Q" :
-             " Tab Views / Find Enter +/- ? Q", BAR);
-    else text(0, rows - 1, cols, domain == NAV_ALERTS ?
-         " F1 Help Enter Ack F9 Ack all F8 Back F10 Quit" :
-         " F1 Help F2 Find F3 Ctl F4 Hide F5 Show F6 Save F7 Level F8 Alerts F10 Quit", BAR);
+    draw_footer();
     draw_level();
 }
 
@@ -662,6 +738,7 @@ static void key(int k)
     if (!k)
         return;
     screen_dirty = 1;
+    mouse_drag = 0;
     status[0] = 0;
     if (level_entity) {
         level_key(k);
@@ -838,6 +915,177 @@ static void key(int k)
         sendcmd(e, k);
 }
 
+/* Mouse events act on the current rendered layout, not on the terminal
+ * protocol.  Reuse key() for every command, including unlock confirmation. */
+static int in_span(int x, int left, int width)
+{
+    return width > 0 && x >= left && x - left < width;
+}
+
+static void mouse_level(const MouseEvent *m)
+{
+    Level l;
+    double fraction, value;
+    int x = m->x, y = m->y, dx = x - slider_x;
+    if (!slider_w) return;
+    if (!model_level(level_entity, &l)) {
+        if (m->event == M_PRESS && m->button == 0 &&
+                y == slider_y && in_span(x, slider_x, slider_w)) key(27);
+        return;
+    }
+    if (m->event == M_WHEEL && (m->button == 0 || m->button == 1)) {
+        /* No wheel-triggered live commands on relative-only devices. */
+        if (l.kind == LEVEL_ABSOLUTE && in_span(x, slider_x - 2, slider_w + 4) &&
+                y >= slider_y - 3 && y <= slider_y + 5)
+            key(m->button == 0 ? K_RIGHT : K_LEFT);
+        return;
+    }
+    if (m->button != 0) return;
+    if (m->event == M_PRESS) {
+        mouse_drag = 0;
+        if (y == slider_y && in_span(x, slider_x, slider_w) &&
+                l.kind == LEVEL_ABSOLUTE)
+            mouse_drag = 1;
+        else if (y == slider_y + 3) {
+            if (l.kind == LEVEL_ABSOLUTE) {
+                if (in_span(x, slider_x, 11)) key('\r');
+                else if (in_span(x, slider_x + 14, 10)) key(27);
+            } else {
+                if (in_span(x, slider_x, 3)) key('-');
+                else if (in_span(x, slider_x + 4, 3)) key('+');
+                else if (in_span(x, slider_x + 8, 7)) key(27);
+            }
+        }
+    }
+    if (mouse_drag && (m->event == M_PRESS || m->event == M_DRAG) &&
+            l.kind == LEVEL_ABSOLUTE && slider_w > 1) {
+        fraction = (double)dx / (slider_w - 1);
+        if (fraction < 0) fraction = 0;
+        if (fraction > 1) fraction = 1;
+        value = l.min + fraction * (l.max - l.min);
+        value = (int)(value / l.step + .5) * l.step;
+        if (value < l.min) value = l.min;
+        if (value > l.max) value = l.max;
+        if (value != level_draft) {
+            level_draft = value;
+            level_changed = 1;
+            screen_dirty = 1;
+        }
+    }
+}
+
+static void mouse_event(const MouseEvent *m)
+{
+    int x = m->x, y = m->y, i, n, next, direction;
+    const char *action;
+    Entity *e;
+    if (m->event == M_RELEASE) { mouse_drag = 0; return; }
+    if (m->modifiers || x < 0 || x >= cols || y < 0 || y >= rows ||
+            cols < 32 || rows < 16) return;
+    if (level_entity) { mouse_level(m); return; }
+    if (m->event == M_DRAG) return;
+    if (m->event == M_PRESS && m->button != 0) return;
+    if (confirm) {
+        /* Unlock still requires a deliberate keyboard Y. A new click cancels. */
+        if (m->event == M_PRESS) key(27);
+        return;
+    }
+    if (editing) {
+        if (m->event == M_PRESS) key('\r');
+        return;
+    }
+    if (m->event == M_WHEEL) {
+        if (m->button > 1 || y < 2 || y >= rows - 6) return;
+        direction = m->button == 0 ? -3 : 3;
+        if (x < pane_left) {
+            next = domain + direction;
+            if (next < 0) next = 0;
+            if (next >= nav_count()) next = nav_count() - 1;
+            if (next != domain) {
+                domain = next; alert_sel = -1; alert_top = 0;
+                reset_view();
+            }
+            focus = 1;
+        } else {
+            focus = 0;
+            n = domain == NAV_ALERTS ? alert_rows() : nview;
+            if (n > 0) {
+                next = domain == NAV_ALERTS ?
+                       (alert_sel < 0 ? alert_top : alert_sel) : sel;
+                next += direction;
+                if (next < 0) next = 0;
+                if (next >= n) next = n - 1;
+                if (domain == NAV_ALERTS) alert_sel = next;
+                else sel = next;
+            }
+        }
+        screen_dirty = 1;
+        return;
+    }
+    if (m->event != M_PRESS) return;
+    mouse_drag = 0;
+    if (y == rows - 1) {
+        for (i = 0; i < footer_count; i++)
+            if (in_span(x, footer_hits[i].x, footer_hits[i].width)) {
+                key(footer_hits[i].key); return;
+            }
+    }
+    if (alerts_x >= 0 && y == alerts_y && in_span(x, alerts_x, alerts_w)) {
+        if (domain != NAV_ALERTS) key(K_F8);
+        else { focus = 0; screen_dirty = 1; }
+        return;
+    }
+    if (pane_left && x > 0 && x < pane_left - 1 &&
+            y >= 2 && y <= rows - 7) {
+        if (y == 2 || y == rows - 7) {
+            if (x == pane_left - 2) {
+                focus = 1;
+                key(y == 2 ? K_PGUP : K_PGDN);
+            }
+            return;
+        }
+        i = navtop + y - 3;
+        if (i >= 0 && i < nav_count()) {
+            if (i != domain) {
+                domain = i; alert_sel = -1; alert_top = 0;
+                reset_view();
+            }
+            focus = 0;
+            screen_dirty = 1;
+        }
+        return;
+    }
+    if (x > pane_left && x < cols - 1 && y >= 4 && y < 4 + page()) {
+        if (domain == NAV_ALERTS) {
+            i = alert_top + y - 4;
+            if (i < alert_rows()) {
+                alert_sel = i; focus = 0; screen_dirty = 1;
+            }
+            return;
+        }
+        i = top + y - 4;
+        if (i >= nview) return;
+        sel = i; focus = 0; screen_dirty = 1;
+        e = view[sel];
+        action = model_action(e);
+        if ((int)strlen(action) <= action_w &&
+                in_span(x, action_x, (int)strlen(action))) {
+            if (!strcmp(action, "TOGGLE")) key(' ');
+            else if (!strcmp(action, "LOCK"))
+                key(!strcmp(e->state, "locked") ? 'o' : 'l');
+            else if (!strcmp(action, "SELECT"))
+                say("Use +/- to select next/previous option.");
+            else if (*action) key(K_F7);
+        } else if (!strcmp(action, "DIM") && in_span(x, inline_x, inline_w))
+            key(K_F7);
+        return;
+    }
+    if (domain != NAV_ALERTS && y == rows - 4 &&
+            in_span(x, detail_x, detail_w)) {
+        focus = 0; key(K_F7);
+    }
+}
+
 static void sample(const char *id, const char *label, const char *state)
 {
     char b[KEYLEN + 40];
@@ -931,6 +1179,12 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--demo"))
             demo = 1;
+#ifndef HOME_DOS
+        else if (!strcmp(argv[i], "--mouse"))
+            mouse_enabled = 1;
+        else if (!strcmp(argv[i], "--no-mouse"))
+            mouse_enabled = 0;
+#endif
         else if (!strncmp(argv[i], "--charset=", 10)) {
             if (!term_charset(argv[i] + 10)) {
                 fprintf(stderr, "Invalid charset: %s (see --help)\n", argv[i] + 10);
@@ -942,9 +1196,9 @@ int main(int argc, char **argv)
             hidpath = argv[++i];
         else {
 #ifdef HOME_DOS
-            printf("HOME 0.8.2: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
+            printf("HOME 0.8.3: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
 #else
-            printf("HOME 0.8.2: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii]\n");
+            printf("HOME 0.8.3: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii] [--mouse|--no-mouse]\n");
 #endif
             return strcmp(argv[i], "--help") != 0;
         }
@@ -982,7 +1236,8 @@ int main(int argc, char **argv)
             break;
         }
         k = term_key(80);
-        key(k);
+        if (k == K_MOUSE) mouse_event(&mouse);
+        else key(k);
     }
     if (!demo)
         mqtt_close();

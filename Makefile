@@ -15,5 +15,6 @@ test: home
 	./test_alerts
 	$(CC) $(CFLAGS) -o test_ui test_ui.c model.c alerts.c
 	./test_ui
+	python3 test_mouse.py
 	python3 test_rx.py
 	python3 test_integration.py

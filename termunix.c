@@ -11,7 +11,7 @@
 #include <errno.h>
 #include <ctype.h>
 static struct termios saved;
-static int active;
+static int active, mouse_active;
 static volatile sig_atomic_t stopping;
 static Cell *old;
 static int oldcols, oldrows;
@@ -111,6 +111,11 @@ int term_open(void)
     signal(SIGTERM, stop);
     signal(SIGHUP, stop);
     printf("\017\033(B\033[?1049h\033[?25l\033[?7l\033[2J");
+    /* Old xterm accepts 1000 and ignores newer modes if unsupported. */
+    mouse_active = mouse_enabled && !linux_console && term &&
+                   strcmp(term, "dumb") && strncmp(term, "vt", 2);
+    if (mouse_active)
+        fputs("\033[?1000h\033[?1002h\033[?1006h", stdout);
     fflush(stdout);
     return 1;
 }
@@ -118,6 +123,10 @@ int term_open(void)
 void term_close(void)
 {
     if (active) {
+        if (mouse_active) {
+            fputs("\033[?1006l\033[?1002l\033[?1000l", stdout);
+            mouse_active = 0;
+        }
         graphic_set(0);
         /* Clear HOME before restoring the saved screen. On older terminals
          * that ignore 1049, this leaves a clean screen and cursor at home. */
@@ -177,37 +186,103 @@ static int byte(int ms)
     return -1;
 }
 
+/* Decode both SGR and the original three-byte xterm mouse payload.
+ * Bound the numbers before multiplying (also safe with 16-bit int). */
+static int mouse_number(const char **p, int *value)
+{
+    int n = 0;
+    if (**p < '0' || **p > '9') return 0;
+    while (**p >= '0' && **p <= '9') {
+        if (n > 999) return 0;
+        n = n * 10 + *(*p)++ - '0';
+    }
+    *value = n;
+    return 1;
+}
+
+static int mouse_report(int b, int x, int y, int release)
+{
+    if (!mouse_active || b < 0 || b > 127 ||
+            x < 1 || y < 1 || x > cols || y > rows)
+        return 0;
+    mouse.x = x - 1;
+    mouse.y = y - 1;
+    mouse.modifiers = b & 28;
+    mouse.button = b & 3;
+    if (release || (!(b & 64) && (b & 3) == 3))
+        mouse.event = M_RELEASE;
+    else if (b & 64)
+        mouse.event = M_WHEEL;
+    else if (b & 32)
+        mouse.event = M_DRAG;
+    else
+        mouse.event = M_PRESS;
+    return K_MOUSE;
+}
+
+static int sgr_mouse(const char *s)
+{
+    int b, x, y;
+    if (*s++ != '<' || !mouse_number(&s, &b) || *s++ != ';' ||
+            !mouse_number(&s, &x) || *s++ != ';' ||
+            !mouse_number(&s, &y) ||
+            (*s != 'M' && *s != 'm') || s[1])
+        return 0;
+    return mouse_report(b, x, y, *s == 'm');
+}
+
 int term_key(int ms)
 {
-    int c = byte(ms), d, i;
-    char seq[16];
-    if (c < 0)
-        return 0;
-    if (c == 127 || c == 8)
-        return K_BACK;
-    if (c != 27)
-        return c;
-    d = byte(25);
-    if (d < 0)
-        return 27;
-    if (d != '[' && d != 'O')
-        return 27;
-    /* Linux console F1-F5 are ESC [ [ A through ESC [ [ E.
-     * The second '[' is not the end of this particular sequence. */
-    for (i = 0; i < 15; i++) {
-        c = byte(25);
-        if (c < 0)
-            return 0;
-        seq[i] = (char)c;
-        if (i == 0 && d == '[' && c == '[')
-            continue;
-        if (c >= 64 && c <= 126) {
-            seq[i + 1] = 0;
-            break;
-        }
+    static int d, i, pending, legacy, idle, overflow;
+    static char seq[32];
+    int c, wait = ms;
+    if (!pending) {
+        c = byte(ms);
+        if (c < 0) return 0;
+        if (c == 127 || c == 8) return K_BACK;
+        if (c != 27) return c;
+        d = byte(25);
+        if (d < 0) return 27;
+        if (d != '[' && d != 'O') return 27;
+        pending = 1;
+        i = legacy = idle = overflow = 0;
+        wait = 25;
     }
-    if (i == 15)
-        return 0;
+    /* Once CSI/SS3 starts, retain a fragmented report across polls.
+     * Expire abandoned sequences after about one second of idle time. */
+    for (;;) {
+        c = byte(wait);
+        if (c < 0) {
+            idle += wait;
+            if (idle >= 1000) pending = 0;
+            return 0;
+        }
+        idle = 0;
+        wait = 0;
+        if (legacy) {
+            seq[i++] = (char)c;
+            if (i < 4) continue;
+            pending = 0;
+            return mouse_report((unsigned char)seq[1] - 32,
+                                (unsigned char)seq[2] - 32,
+                                (unsigned char)seq[3] - 32, 0);
+        }
+        if (d == '[' && i == 0 && c == 'M') {
+            seq[i++] = 'M';
+            legacy = 1;
+            continue;
+        }
+        if (i < (int)sizeof(seq) - 1)
+            seq[i++] = (char)c;
+        else overflow = 1;
+        /* Linux console F1-F5: ESC [ [ A through ESC [ [ E. */
+        if (i == 1 && d == '[' && c == '[') continue;
+        if (c >= 64 && c <= 126) break;
+    }
+    pending = 0;
+    if (overflow) return 0;
+    seq[i] = 0;
+    if (d == '[' && seq[0] == '<') return sgr_mouse(seq);
     if (d == '[' && seq[0] == '[' && seq[1] >= 'A' && seq[1] <= 'E' && !seq[2])
         return K_F1 + seq[1] - 'A';
     if (!strcmp(seq, "A"))

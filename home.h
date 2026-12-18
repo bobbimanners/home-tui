@@ -35,6 +35,17 @@
 #define K_F7 272
 #define K_F8 273
 #define K_F9 274
+#define K_MOUSE 275
+#define M_PRESS 1
+#define M_RELEASE 2
+#define M_DRAG 3
+#define M_WHEEL 4
+typedef struct {
+    int x, y;             /* Zero-based character cells */
+    int button, event, modifiers;
+} MouseEvent;
+extern MouseEvent mouse;
+extern int mouse_enabled;
 /* PC text attributes, CP437 glyphs. Bit 7 denotes bright background
  * (not blink); backends render it without changing the hardware palette. */
 #define BLUE 0x1f
