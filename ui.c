@@ -8,7 +8,7 @@ int cols, rows;
 MouseEvent mouse;
 int mouse_enabled;
 /* Geometry from the last rendered frame, shared by mouse hit testing. */
-static int pane_left, action_x, action_w, inline_x, inline_w;
+static int pane_left, state_x, state_w, action_x, action_w, inline_x, inline_w;
 static int detail_x, detail_w, alerts_x, alerts_y, alerts_w;
 static int slider_x, slider_y, slider_w, mouse_drag;
 typedef struct { int x, width, key; } FooterHit;
@@ -425,7 +425,7 @@ static void draw(void)
     unsigned char a, state_attr;
     const char *message;
     Level l;
-    pane_left = action_w = inline_w = detail_w = slider_w = footer_count = 0;
+    pane_left = state_w = action_w = inline_w = detail_w = slider_w = footer_count = 0;
     alerts_x = -1;
     for (y = 0; y < rows; y++)
         fill(0, y, cols, ' ', NORMAL);
@@ -435,7 +435,7 @@ static void draw(void)
     }
     if (domain == NAV_ALERTS && (cols >= 60 || !focus)) alert_mark_seen();
     fill(0, 0, cols, ' ', BAR);
-    text(1, 0, cols - rx_width - (demo ? 2 : 1), cols < 60 ? "H O M E  /  0.8.3" : "H O M E  /  0.8.3     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
+    text(1, 0, cols - rx_width - (demo ? 2 : 1), cols < 60 ? "H O M E  /  0.8.4" : "H O M E  /  0.8.4     ::     DOMESTIC TELEMETRY SYSTEM", BAR);
     if (domain == NAV_ALERTS)
         sprintf(b, "%s:%u  |  %s  |  %d entities%s", cfg.host, cfg.port,
                 demo ? "DEMO" : mqtt_error, nent, overflow ? " [LIMIT]" : "");
@@ -522,6 +522,8 @@ static void draw(void)
     if (sw < 12)
         sw = 12;
     nw = w - 5 - aw - tw - sw;
+    state_x = dx + nw;
+    state_w = sw - 1;
     action_x = dx + nw + sw + tw;
     action_w = aw;
     inline_x = dx + nw + sw;
@@ -976,7 +978,8 @@ static void mouse_level(const MouseEvent *m)
 
 static void mouse_event(const MouseEvent *m)
 {
-    int x = m->x, y = m->y, i, n, next, direction;
+    int x = m->x, y = m->y, i, n, next, direction, percent, width;
+    char brightness[16];
     const char *action;
     Entity *e;
     if (m->event == M_RELEASE) { mouse_drag = 0; return; }
@@ -1068,6 +1071,24 @@ static void mouse_event(const MouseEvent *m)
         sel = i; focus = 0; screen_dirty = 1;
         e = view[sel];
         action = model_action(e);
+        /* The actual on/off word has exactly the semantics of Space.
+         * For dimmers keep the percentage and DIM action for adjustment. */
+        if (in_span(x, state_x, state_w) &&
+                (!strcmp(action, "TOGGLE") || !strcmp(action, "DIM")) &&
+                (!strcmp(e->state, "on") || !strcmp(e->state, "off"))) {
+            width = (int)strlen(e->state);
+            if (in_span(x, state_x, width)) {
+                key(' ');
+                return;
+            }
+            if (!strcmp(action, "DIM") && model_brightness(e, &percent)) {
+                sprintf(brightness, "%d%%", percent);
+                if (in_span(x, state_x + width + 1, (int)strlen(brightness))) {
+                    key(K_F7);
+                    return;
+                }
+            }
+        }
         if ((int)strlen(action) <= action_w &&
                 in_span(x, action_x, (int)strlen(action))) {
             if (!strcmp(action, "TOGGLE")) key(' ');
@@ -1196,9 +1217,9 @@ int main(int argc, char **argv)
             hidpath = argv[++i];
         else {
 #ifdef HOME_DOS
-            printf("HOME 0.8.3: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
+            printf("HOME 0.8.4: HOME [-c home.cfg] [-H HOME.HID] [--demo] [--charset=auto|cp437|ascii]\n");
 #else
-            printf("HOME 0.8.3: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii] [--mouse|--no-mouse]\n");
+            printf("HOME 0.8.4: home [-c ~/.home.cfg] [-H HOME.HID] [--demo] [--charset=auto|utf8|vt100|ascii] [--mouse|--no-mouse]\n");
 #endif
             return strcmp(argv[i], "--help") != 0;
         }

@@ -133,6 +133,21 @@ with socket.socket() as server, tempfile.TemporaryDirectory() as tmp:
             click(fd, 9, 10)
             click(fd, 24, 13)
             silent(conn)
+            # Clicking the dimmer percentage opens the slider, not a toggle.
+            assert b"LEVEL CONTROL" in click(fd, 56, 4)
+            click(fd, 24, 13)
+            silent(conn)
+            # Click on/off text, using the exact same MQTT command as Space.
+            click(fd, 53, 4)
+            command(conn, "control/light/alpha/set", "off")
+            silent(conn)
+            conn.sendall(pub("house/light/alpha/state", "off"))
+            capture(fd)
+            click(fd, 53, 4)
+            command(conn, "control/light/alpha/set", "on")
+            silent(conn)
+            conn.sendall(pub("house/light/alpha/state", "on"))
+            capture(fd)
             # Malformed/modified reports and right-button events do not act.
             os.write(fd, b"\033[<0;0;6M" + b"\033[<99999;70;6M" +
                      sgr(69, 5, 4) + sgr(69, 5, 2) + legacy(69, 5, 3))
@@ -141,6 +156,11 @@ with socket.socket() as server, tempfile.TemporaryDirectory() as tmp:
             # Switch action: exactly one command, not a second on release.
             click(fd, 69, 5)
             command(conn, "control/switch/beta/set", "on")
+            silent(conn)
+            conn.sendall(pub("house/switch/beta/state", "on"))
+            capture(fd)
+            click(fd, 53, 5)
+            command(conn, "control/switch/beta/set", "off")
             silent(conn)
             # Locks retain explicit keyboard confirmation.
             assert b"UNLOCK?" in click(fd, 69, 6)
@@ -184,6 +204,9 @@ try:
     assert b"SCREENS" in click(fd, 2, 26)
     out = click(fd, 2, 5)
     assert b"DEVICE" in out and b"Level 50%" in out, out
+    assert b"DEMO" in click(fd, 32, 4)
+    assert b"LEVEL CONTROL" in click(fd, 35, 4)
+    click(fd, 19, 15)  # Cancel in the compact 50x27 slider.
     os.write(fd, b"q")
     assert proc.wait(timeout=3) == 0
 finally:
@@ -192,4 +215,4 @@ finally:
         proc.wait()
     os.close(fd)
 
-print("Mouse: SGR and classic, fragmented reports, wheel, slider drag/apply/cancel, switch, lock confirmation, footer, compact and opt-out: OK")
+print("Mouse: SGR and classic, fragmented reports, wheel, slider drag/apply/cancel, light and switch state toggles, lock confirmation, footer, compact and opt-out: OK")

@@ -1,4 +1,4 @@
-# HOME 0.8.3 — Domestic Telemetry System
+# HOME 0.8.4 — Domestic Telemetry System
 
 A cassette-futurist MQTT home automation console for Linux, designed for a
 future MS-DOS port. Inspired by Zapple-II HOME.COM 0.5. No Home Assistant API,
@@ -18,7 +18,7 @@ backends. Python 3 is used only for the integration test.
 A C compiler and make are sufficient on Linux. `make test` additionally needs
 Python 3. Use an ANSI-compatible terminal (Linux console, xterm or SSH).
 
-### Mouse (0.8.3)
+### Mouse (0.8.3–0.8.4)
 
     ./home --mouse
     ./home --demo --mouse
@@ -33,6 +33,9 @@ are needed. Mouse reporting is off by default; use `--no-mouse` to override
 
 - Click a screen name to open it, or an entity or alert row to select it.
 - Scroll the wheel over a pane to move its selection three rows at a time.
+- Click the actual `on` or `off` state of a light or switch to toggle it
+  (same as Space), including dimmable lights. Clicking a dimmer's percentage
+  or DIM action opens its level dialog instead. This works in compact mode too.
 - Click the ACTION label to toggle or open available device controls.
   Lock/unlock uses the ordinary keys internally; unlocking still requires Y.
   SELECT entities retain keyboard +/- for stepping options.
