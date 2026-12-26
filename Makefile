@@ -17,4 +17,5 @@ test: home
 	./test_ui
 	python3 test_mouse.py
 	python3 test_rx.py
+	python3 test_refresh.py
 	python3 test_integration.py

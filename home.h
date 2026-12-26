@@ -168,6 +168,8 @@ int term_open(void);
 int term_size(void);
 void term_close(void);
 int term_key(int);
+/* Forget any cached terminal contents before the next draw. */
+void term_invalidate(void);
 void term_draw(void);
 /* Update one ASCII cell in the current framebuffer and backend shadow. */
 void term_draw_cell(int, int);

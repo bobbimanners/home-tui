@@ -620,7 +620,7 @@ footer:
                   domain == NAV_ALERTS ? "Enter ack; A ack all; V back" :
                   "Space toggle; +/- adjust; V alerts";
     else if (help)
-        message = "Tab panels; +/- adjust; F7 level; F8 alerts; R reconnect";
+        message = "^L redraw; Tab pane; +/-; F7 level; F8 alerts; R reconnect";
     else if (domain == NAV_ALERTS && !*status && cols < 60)
         message = "Enter ack; A ack all; V back";
     else if (domain == NAV_ALERTS && !*status)
@@ -739,6 +739,11 @@ static void key(int k)
     Level l;
     if (!k)
         return;
+    if (k == '\f') { /* Ctrl-L: repaint even if the model is unchanged. */
+        term_invalidate();
+        screen_dirty = 1;
+        return;
+    }
     screen_dirty = 1;
     mouse_drag = 0;
     status[0] = 0;

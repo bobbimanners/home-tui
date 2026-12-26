@@ -405,6 +405,12 @@ static void glyph(unsigned char c)
     putchar(c >= 32 && c < 127 ? c : '?');
 }
 
+void term_invalidate(void)
+{
+    free(old);
+    old = NULL;
+}
+
 void term_draw(void)
 {
     int y, x, i, a = -1, force = !old || oldcols != cols || oldrows != rows;

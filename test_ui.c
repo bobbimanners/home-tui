@@ -14,7 +14,7 @@ static void count_sort(void *base, size_t n, size_t size,
 #include "ui.c"
 #undef main
 #undef qsort
-static int draws, cells, polls, resize, pending;
+static int draws, cells, polls, resize, pending, invalidations;
 static unsigned long seconds;
 int mqtt_ready;
 const char *mqtt_error = "Not connected";
@@ -30,6 +30,7 @@ int term_size(void) { int r = resize; resize = 0; return r; }
 void term_close(void) {}
 int term_key(int ms) { (void)ms; return 0; }
 int term_quit(void) { return 0; }
+void term_invalidate(void) { invalidations++; }
 void term_draw(void) { draws++; }
 void term_draw_cell(int x, int y) { assert(x == cols - 2 && y == 0); cells++; }
 
@@ -91,6 +92,16 @@ int main(void)
     assert(refresh() == 0 && draws == d + 4 && sorts == s && !rx_active);
     model_clear(); reset_view();
     assert(refresh() == 0 && !nview && draws == d + 5);
+    /* Refresh must bypass modal key handling and preserve UI state. */
+    d = draws; s = sorts;
+    editing = confirm = help = 1;
+    strcpy(query, "abc");
+    strcpy(status, "unchanged");
+    key('\f');
+    assert(editing && confirm && help && !strcmp(query, "abc"));
+    assert(!strcmp(status, "unchanged") && invalidations == 1);
+    assert(refresh() == 0 && draws == d + 1 && sorts == s);
+    assert(refresh() == 0 && draws == d + 1 && invalidations == 1);
     free(screen); config_clear();
     puts("UI dirty flags: idle and duplicate updates skip sort/draw; changes, keys, timers, resize and connection redraw: OK");
     return 0;

@@ -286,6 +286,7 @@ support a complete Unicode-to-DOS conversion.
 | PgUp/PgDn or U/D | Page through focused pane |
 | Home/End | First/last item in focused pane |
 | F1 / ? | Toggle help line |
+| Ctrl-L | Force a complete screen repaint, preserving the current UI state |
 | F2 / / | Live name/key search; Enter ends editing; Esc outside search clears |
 | F3 / F | Controls-only toggle |
 | F4 / H | Hide/unhide selected entity |
